@@ -1,4 +1,4 @@
-// Runs deck actions on the Mac. All process spawning goes through `exec(cmd, args)` so tests can record it.
+// Runs deck actions on the Mac (on Linux: scripts and opening things only). All process spawning goes through `exec(cmd, args)` so tests can record it.
 // User text and names reach AppleScript as argv, never spliced into script source.
 import { execFile, spawn as spawnProc } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
@@ -95,8 +95,12 @@ export async function installFans(supportDir, exec = realExec) {
 
 // AppleScript goes through one long-lived osascript (runner.js) on the real Mac; an injected `exec` (tests)
 // sees it as plain `osascript -e script args…` calls, as does anyone passing their own `osa`.
+// Keys that drive macOS itself (AppleScript, media keys, the SMC). Elsewhere only scripts, opening things,
+// and the iPad-side keys (pages, multi, toggle) work.
+const MAC_ONLY = new Set(['hotkey', 'text', 'media', 'volume', 'mic', 'shortcut', 'system', 'hush', 'fans']);
+
 export function makeRunner({
-  exec = realExec, supportDir,
+  exec = realExec, supportDir, platform = process.platform,
   osa = exec === realExec ? makeOsa({ exec }) : (script, args) => exec('osascript', ['-e', script, ...args]),
 }) {
   const as = (script, ...args) => osa(script, args);
@@ -175,7 +179,9 @@ export function makeRunner({
     }
   }
 
+  const mac = platform === 'darwin';
   async function run(a, id) {
+    if (!mac && MAC_ONLY.has(a.type)) throw new BadRequest(`${a.type} keys only work on a Mac`);
     switch (a.type) {
       case 'hotkey':
         // macOS ignores a synthetic ctrl-up, so Mission Control's shortcut opens the app instead.
@@ -183,7 +189,9 @@ export function makeRunner({
         return as(hotkeyScript(a.key, a.mods), String(a.key ?? ''));
       case 'open': {
         const t = String(a.target ?? '');
-        return exec('open', t.includes('/') || t.includes(':') ? [t] : ['-a', t]);
+        const path = t.includes('/') || t.includes(':');
+        if (!mac) return path ? exec('xdg-open', [t]) : exec('gtk-launch', [t]);
+        return exec('open', path ? [t] : ['-a', t]);
       }
       case 'text':
         return as(PASTE, String(a.text ?? ''));
@@ -195,7 +203,7 @@ export function makeRunner({
       case 'shortcut':
         return exec('shortcuts', ['run', String(a.name ?? '')], 120000);
       case 'script':
-        return exec('/bin/zsh', ['-lc', String(a.command ?? '')], 60000);
+        return exec(mac ? '/bin/zsh' : process.env.SHELL || '/bin/sh', ['-lc', String(a.command ?? '')], 60000);
       case 'mic': {
         const mic = Number(await as('input volume of (get volume settings)'));
         if (mic > 0) lastMic = mic;
@@ -254,6 +262,7 @@ export function makeRunner({
   }
 
   async function macState() {
+    if (!mac) return { volume: null, muted: false, micMuted: false, app: null, dimmable: false };
     const [vol, muted, mic] = (await as('set s to get volume settings\nreturn (output volume of s as text) & "," & (output muted of s as text) & "," & (input volume of s as text)')).split(',');
     const front = await exec('/bin/zsh', ['-c', 'lsappinfo info -only name "$(lsappinfo front)"']).catch(() => '');
     return {
@@ -266,7 +275,7 @@ export function makeRunner({
   }
 
   // Start the key helper now so the first press doesn't pay for its launch.
-  if (exec === realExec) mediakeyBin().then(bin => bin && keyHelper(bin));
+  if (exec === realExec && mac) mediakeyBin().then(bin => bin && keyHelper(bin));
   return { run, toggles, macState };
 }
 

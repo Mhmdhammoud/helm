@@ -1,13 +1,14 @@
-// Live Mac info for keys (now playing, CPU, memory, battery, weather) and the running-apps page.
+// Live machine info (macOS, or Linux through linux.js) for keys (now playing, CPU, memory, battery, weather) and the running-apps page.
 // Everything is sampled lazily when an iPad asks, at most every 2s, and only for sources the deck uses.
 import { makeOsa } from './runner.js';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, rmSync } from 'node:fs';
-import { readdir, realpath, statfs } from 'node:fs/promises';
-import { cpus, totalmem } from 'node:os';
+import { readdir, readFile, realpath, statfs } from 'node:fs/promises';
+import { cpus, loadavg, totalmem, uptime } from 'node:os';
 import { join } from 'node:path';
 import { FAN_BIN, fanMode, realExec, sensorsBin } from './actions.js';
 import { loadDeck } from './deck.js';
+import { linuxBattery, linuxDrives, linuxThermal, meminfoUsed } from './linux.js';
 
 const TTL = 2000;
 const WEATHER_TTL = 15 * 60_000;
@@ -90,7 +91,8 @@ export async function drives(volumes = '/Volumes') {
   return out;
 }
 
-export function makeFeatures({ exec = realExec, supportDir, deckFile, now = Date.now, fetch = globalThis.fetch }) {
+export function makeFeatures({ exec = realExec, supportDir, deckFile, now = Date.now, fetch = globalThis.fetch, platform = process.platform }) {
+  const linux = platform === 'linux';
   // Its own long-lived osascript for the now-playing poll, so a slow Music/Spotify query never queues
   // behind (or delays) a key press on the actions runner. Tests with a recording exec see one-shot calls.
   const osa = exec === realExec ? makeOsa({ exec }) : (script, args = []) => exec('osascript', ['-e', script, ...args]);
@@ -201,13 +203,15 @@ export function makeFeatures({ exec = realExec, supportDir, deckFile, now = Date
   async function sample(want, place) {
     const out = {};
     const jobs = [];
-    if (want.has('nowplaying')) jobs.push(nowPlaying().then(v => { out.nowPlaying = v; }, () => { out.nowPlaying = null; }));
+    if (want.has('nowplaying') && linux) out.nowPlaying = null;
+    else if (want.has('nowplaying')) jobs.push(nowPlaying().then(v => { out.nowPlaying = v; }, () => { out.nowPlaying = null; }));
     // The system widget shows all three Mac stats.
     if (want.has('system')) ['cpu', 'memory', 'macbattery'].forEach(w => want.add(w));
-    if (want.has('weather')) jobs.push((async () => { out.weather = await weather(place || await weatherAppPlace() || homePlace()); })());
-    if (want.has('storage')) jobs.push(drives().then(v => { out.storage = v; }, () => {}));
+    if (want.has('weather')) jobs.push((async () => { out.weather = await weather(place || (!linux && await weatherAppPlace()) || homePlace()); })());
+    if (want.has('storage')) jobs.push((linux ? linuxDrives() : drives()).then(v => { out.storage = v; }, () => {}));
     // Chip temperature and fans, from a small Swift helper (bridge/sensors.swift) built on first use.
-    if (want.has('thermal')) {
+    if (want.has('thermal') && linux) jobs.push(linuxThermal().then(t => { out.thermal = t && { ...t, cpu: t.cpu == null ? null : Math.round(t.cpu) }; }, () => {}));
+    else if (want.has('thermal')) {
       jobs.push(sensorsBin(supportDir, exec)
         .then(bin => bin && exec(bin, []))
         .then(o => {
@@ -223,8 +227,14 @@ export function makeFeatures({ exec = realExec, supportDir, deckFile, now = Date
       out.cpu = cpuLoad(prevCpu, next);
       prevCpu = next;
     }
-    if (want.has('memory')) jobs.push(exec('vm_stat', []).then(s => { out.memory = memoryUsed(s); }, () => {}));
-    if (want.has('macbattery')) jobs.push(exec('pmset', ['-g', 'batt']).then(s => { out.macBattery = macBattery(s); }, () => {}));
+    if (want.has('memory')) {
+      jobs.push(linux ? readFile('/proc/meminfo', 'utf8').then(s => { out.memory = meminfoUsed(s); }, () => {})
+        : exec('vm_stat', []).then(s => { out.memory = memoryUsed(s); }, () => {}));
+    }
+    if (want.has('macbattery')) {
+      jobs.push(linux ? linuxBattery().then(v => { out.macBattery = v; }, () => {})
+        : exec('pmset', ['-g', 'batt']).then(s => { out.macBattery = macBattery(s); }, () => {}));
+    }
     await Promise.all(jobs);
     return out;
   }
@@ -242,6 +252,11 @@ export function makeFeatures({ exec = realExec, supportDir, deckFile, now = Date
       if (!cache || now() - cache.at >= TTL || cache.key !== key) cache = { at: now(), key, promise: sample(want, place) };
       return cache.promise;
     },
+    /** Every health stat, whatever the deck shows (GET /vitals, for the iPad's all-machines view). */
+    async vitals() {
+      const v = await sample(new Set(['cpu', 'memory', 'macbattery', 'storage', 'thermal']));
+      return { platform, ...v, load: Math.round(loadavg()[0] * 100) / 100, cores: cpus().length, uptime: Math.round(uptime()) };
+    },
     /** Streams the current track's artwork PNG (GET /artwork). */
     artwork(res) {
       if (!art.id || !existsSync(artFile)) { res.writeHead(404); return res.end(); }
@@ -249,6 +264,6 @@ export function makeFeatures({ exec = realExec, supportDir, deckFile, now = Date
       createReadStream(artFile).pipe(res);
     },
     /** Running GUI apps, in launch order: [{ name, path }]. */
-    running: async () => JSON.parse(await exec('osascript', ['-l', 'JavaScript', '-e', RUNNING])),
+    running: async () => (linux ? [] : JSON.parse(await exec('osascript', ['-l', 'JavaScript', '-e', RUNNING]))),
   };
 }
