@@ -84,6 +84,19 @@ export type Drive = { name: string; total: number; free: number };
 /** Open-Meteo: `code` is a WMO weather code. */
 export type Weather = { place: string; temp: number; code: number; day: boolean; hi: number; lo: number };
 export type RunningApp = { name: string; path: string };
+/** GET /vitals: every health stat, for the all-machines view. `load` is the 1-minute load average, `uptime` seconds. */
+export type Vitals = {
+  name: string;
+  platform: string;
+  cpu: number;
+  memory: number | null;
+  macBattery?: MacBattery;
+  storage?: Drive[];
+  thermal?: State['thermal'] | null;
+  load: number;
+  cores: number;
+  uptime: number;
+};
 
 /** A paired Mac, as remembered on this iPad. `id` is the bridge's stable id (missing for Macs paired before ids). */
 export type Mac = { name: string; host: string; port: number; token: string; id?: string };

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, NativeModules } from 'react-native';
-import type { Action, Deck, Mac, RunningApp, State } from './types';
+import type { Action, Deck, Mac, RunningApp, State, Vitals } from './types';
 
 const Native = NativeModules.HelmNative as {
   browse(timeoutMs: number): Promise<{ name: string; host: string; port: number }[]>;
@@ -36,6 +36,9 @@ async function request(m: { host: string; port: number; token?: string }, method
 }
 
 export const pairStart = (m: { host: string; port: number }) => request(m, 'POST', '/pair/start');
+/** Helm bridges on the tailnet, as seen by a bridge this iPad can reach (Bonjour doesn't cross Tailscale). */
+export const tailnet = (m: { host: string; port: number }): Promise<{ name: string; host: string; port: number; id?: string }[]> =>
+  request(m, 'GET', '/tailnet', undefined, 4000);
 export const pairFinish = async (m: { name: string; host: string; port: number }, code: string): Promise<Mac> => {
   const { token, name, id } = await request(m, 'POST', '/pair', { code, device: deviceName });
   return { name: name ?? m.name, host: m.host, port: m.port, token, id };
@@ -48,6 +51,7 @@ export function client(m: Mac) {
     saveDeck: (d: Deck): Promise<Deck> => request(m, 'PUT', '/deck', d),
     run: (action: Action, id?: string) => request(m, 'POST', '/run', { action, id }),
     state: (): Promise<State> => request(m, 'GET', '/state'),
+    vitals: (): Promise<Vitals> => request(m, 'GET', '/vitals', undefined, 2500),
     apps: (): Promise<string[]> => request(m, 'GET', '/apps'),
     shortcuts: (): Promise<string[]> => request(m, 'GET', '/shortcuts'),
     icon: (app: string) => ({ uri: `${base(m)}/icon?app=${encodeURIComponent(app)}`, headers: { authorization: `Bearer ${m.token}` } }),

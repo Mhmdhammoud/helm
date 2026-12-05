@@ -9,14 +9,14 @@ import Animated, {
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
-import { browse, pairFinish, pairStart } from './api';
+import { browse, pairFinish, pairStart, tailnet } from './api';
 import { Backdrop } from './Backdrop';
 import { PairingGlow } from './PairingGlow';
 import { Symbol } from './Symbol';
 import type { Mac } from './types';
 import { C, SPRING } from './theme';
 
-type Found = { name: string; host: string; port: number };
+type Found = { name: string; host: string; port: number; id?: string };
 
 /** Best guess at which Mac this is, from its name. */
 export function macSymbol(name: string): string {
@@ -46,9 +46,20 @@ export function Pairing({ macs, onPaired, onSelect, onForget, onClose }: {
   const [starting, setStarting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Machines on this network (Bonjour) plus, through any bridge we can reach, Helm bridges on the tailnet.
+  const macsRef = useRef(macs);
+  macsRef.current = macs;
   useEffect(() => {
     let alive = true;
-    const scan = () => browse(2500).then(f => alive && setFound(f), () => {});
+    const scan = async () => {
+      const lan: Found[] = await browse(2500).catch(() => []);
+      const via = [...lan, ...macsRef.current];
+      const remote = (await Promise.all(via.map(m => tailnet(m).catch(() => [])))).flat();
+      const seen = new Set<string>();
+      // The same machine can show up on both (by name); the local address wins.
+      const all = [...lan, ...remote].filter(f => !seen.has(f.name) && (seen.add(f.name), true));
+      if (alive) setFound(all);
+    };
     scan();
     const t = setInterval(scan, 4000);
     return () => { alive = false; clearInterval(t); };
@@ -77,9 +88,12 @@ export function Pairing({ macs, onPaired, onSelect, onForget, onClose }: {
       { text: 'Forget', style: 'destructive', onPress: () => onForget(m.host) },
     ]);
 
-  const paired = new Set(macs.map(m => m.host));
-  const unpaired = found.filter(f => !paired.has(f.host));
-  const online = (host: string) => found.some(f => f.host === host);
+  const paired = new Set(macs.flatMap(m => [m.host, m.id, m.name]));
+  const unpaired = found.filter(f => !paired.has(f.host) && !(f.id && paired.has(f.id)) && !paired.has(f.name));
+  const online = (host: string) => {
+    const m = macs.find(x => x.host === host);
+    return found.some(f => f.host === host || (!!m?.id && f.id === m.id) || f.name === m?.name);
+  };
 
   return (
     <View style={st.root}>
@@ -113,7 +127,7 @@ export function Pairing({ macs, onPaired, onSelect, onForget, onClose }: {
           )}
 
           <View style={st.labelRow}>
-            <Text style={st.label}>ON THIS NETWORK</Text>
+            <Text style={st.label}>ON THIS NETWORK AND TAILNET</Text>
             <ActivityIndicator size="small" color={C.dim} />
           </View>
           <View style={st.cards}>

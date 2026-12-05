@@ -8,6 +8,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { client, useLive, useMacs } from './src/api';
 import { Backdrop } from './src/Backdrop';
 import { DeckScreen } from './src/DeckScreen';
+import { Fleet } from './src/Fleet';
 import { HushPanel } from './src/HushPanel';
 import { Pairing } from './src/Pairing';
 import { Splash } from './src/Splash';
@@ -19,6 +20,7 @@ export default function App() {
   const macs = useMacs();
   const idle = useIdle();
   const [showMacs, setShowMacs] = useState(false);
+  const [showFleet, setShowFleet] = useState(false);
   const [panel, setPanel] = useState<'hush' | null>(null);
   const [deck, setDeckState] = useState<Deck | null>(null);
   const [deckError, setDeckError] = useState<string | null>(null);
@@ -41,7 +43,12 @@ export default function App() {
 
   let screen: React.ReactNode;
   if (!macs.loaded) screen = null;
-  else if (!macs.current || showMacs) {
+  else if (showFleet && macs.macs.length) {
+    screen = (
+      <Fleet macs={macs.macs} current={macs.current?.host ?? null}
+        onSelect={host => { macs.select(host); setShowFleet(false); setShowMacs(false); }} onClose={() => setShowFleet(false)} />
+    );
+  } else if (!macs.current || showMacs) {
     screen = (
       <Pairing
         macs={macs.macs}
@@ -61,7 +68,8 @@ export default function App() {
     screen = (
       <>
         <DeckScreen api={api!} deck={deck} setDeck={setDeck} state={live.state} error={live.error ?? deckError}
-          macName={macs.current.name} onMacs={() => setShowMacs(true)} onOpenApp={setPanel} refresh={live.refresh} />
+          macName={macs.current.name} onMacs={() => setShowMacs(true)} onOpenApp={setPanel} refresh={live.refresh}
+          onFleet={macs.macs.length > 1 ? () => setShowFleet(true) : undefined} />
         {panel === 'hush' && <HushPanel api={api!} state={live.state} error={live.error} refresh={live.refresh} onClose={() => setPanel(null)} />}
       </>
     );
