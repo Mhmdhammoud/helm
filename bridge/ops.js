@@ -165,24 +165,29 @@ export function makeOps({ exec, runner, platform = process.platform, home = home
         if (!/^[a-z][\w+.-]*:/i.test(text)) throw new BadRequest('only links can be opened');
         return captured(() => (mac ? exec('open', [text]) : exec('xdg-open', [text])));
       }
-      const tools = mac ? [['pbcopy', []]] : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']]];
+      const tools = mac ? [['pbcopy', []]] : [['xclip', ['-selection', 'clipboard']], ['wl-copy', []]];
+      // xclip first (through Xwayland it works on an idle or locked GNOME desktop, where wl-copy hangs waiting
+      // for focus); wl-copy for Wayland-only desktops. Each gets a few seconds.
       for (const [cmd, args] of tools) {
         const r = await pipeTo(cmd, args, text);
-        if (r !== 'missing') return r;
+        if (r !== 'missing' && r !== 'timeout') return r;
       }
-      return { ok: false, code: 1, output: 'No clipboard tool here (install wl-clipboard or xclip).' };
+      return { ok: false, code: 1, output: 'Couldn\'t reach the clipboard here: install xclip (or wl-clipboard), and someone must be logged in to the desktop.' };
     },
   };
 }
 
-/** Writes `input` to a command's stdin; 'missing' when the command doesn't exist. */
-function pipeTo(cmd, args, input) {
+/** Writes `input` to a command's stdin; 'missing' when it doesn't exist, 'timeout' when it hangs. */
+function pipeTo(cmd, args, input, timeoutMs = 4000) {
   return new Promise(resolve => {
     const p = spawn(cmd, args, { stdio: ['pipe', 'ignore', 'pipe'] });
+    const timer = setTimeout(() => { p.kill(); resolve('timeout'); }, timeoutMs);
+    p.on('exit', () => clearTimeout(timer));
     let err = '';
     p.stderr.on('data', d => { err += d; });
     p.on('error', e => resolve(e.code === 'ENOENT' ? 'missing' : { ok: false, code: 1, output: e.message }));
-    p.on('close', code => resolve({ ok: code === 0, code, output: err.trim() || (code === 0 ? 'Copied.' : 'Failed.') }));
+    // 'exit', not 'close': wl-copy and xclip leave a child behind to serve the clipboard, holding our stderr pipe open.
+    p.on('exit', code => setTimeout(() => resolve({ ok: code === 0, code, output: err.trim() || (code === 0 ? 'Copied.' : 'Failed.') }), 50));
     p.stdin.end(input);
   });
 }
