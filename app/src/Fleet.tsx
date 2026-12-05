@@ -8,7 +8,7 @@ import type { Mac, Vitals } from './types';
 import { C } from './theme';
 
 const POLL_MS = 3000;
-type Health = { v: Vitals | null; error: string | null; at: number };
+export type Health = { v: Vitals | null; error: string | null; at: number };
 export type FleetView = 'list' | 'cards';
 
 // Last reading per machine, kept for the life of the app so the screen opens already filled in.
@@ -26,8 +26,48 @@ const fetchAll = (macs: Mac[]) => Promise.all(macs.map(m => client(m).vitals().t
   },
 ).then(() => listeners.forEach(f => f()))));
 
-/** One quiet fetch at launch, so the first open has numbers. */
-export const warmFleet = (macs: Mac[]) => { if (macs.length > 1) fetchAll(macs); };
+/**
+ * Every machine checked every 30s in the background while the app is in front, so the screen opens filled in
+ * and alerts fire without it being open. Returns a stop function.
+ */
+export function watchFleet(macs: Mac[]) {
+  if (!macs.length) return () => {};
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
+  const tick = async () => {
+    if (AppState.currentState === 'active') await fetchAll(macs);
+    if (!stopped) timer = setTimeout(tick, 30_000);
+  };
+  tick();
+  return () => { stopped = true; if (timer) clearTimeout(timer); };
+}
+
+/** The latest reading per machine, re-rendering whenever one arrives. */
+export function useHealth() {
+  const [, rerender] = useState(0);
+  useEffect(() => {
+    const changed = () => rerender(n => n + 1);
+    listeners.add(changed);
+    return () => { listeners.delete(changed); };
+  }, []);
+  return cache;
+}
+
+export type Alert = { host: string; text: string };
+/** What needs you: a machine gone for over a minute and a half, a disk 90% full, a chip at 90°. */
+export function alertsFor(macs: Mac[], health: Record<string, Health>): Alert[] {
+  return macs.flatMap(m => {
+    const h = health[m.host];
+    if (!h) return [];
+    if (h.error === 'Offline') return Date.now() - h.at > 90_000 ? [{ host: m.host, text: `${m.name} is offline` }] : [];
+    const out: Alert[] = [];
+    const disk = diskUsed(h.v);
+    if (disk != null && disk >= 90) out.push({ host: m.host, text: `${m.name} disk ${disk}% full` });
+    const temp = h.v?.thermal?.cpu;
+    if (temp != null && temp >= 90) out.push({ host: m.host, text: `${m.name} at ${temp}°` });
+    return out;
+  });
+}
 
 /** Every paired machine's /vitals every 3s while the screen is open and the app in front. */
 function useFleet(macs: Mac[]) {
@@ -50,7 +90,7 @@ function useFleet(macs: Mac[]) {
 
 // Load colours: calm green, then yellow, orange, red as it fills. heat() reads the colour at any percentage.
 const STOPS: [number, [number, number, number]][] = [[0, [95, 208, 138]], [50, [230, 212, 90]], [75, [240, 160, 75]], [100, [239, 95, 95]]];
-const heat = (p: number) => {
+export const heat = (p: number) => {
   const x = Math.max(0, Math.min(100, p));
   const i = Math.max(1, STOPS.findIndex(([at]) => at >= x));
   const [a, ca] = STOPS[i - 1], [b, cb] = STOPS[i];
@@ -58,21 +98,21 @@ const heat = (p: number) => {
   return `rgb(${ca.map((c, k) => Math.round(c + (cb[k] - c) * t)).join(',')})`;
 };
 // Temperature on the same scale: 40° and under is calm, 95° is red.
-const tempHeat = (c: number) => heat(((c - 40) / 55) * 100);
+export const tempHeat = (c: number) => heat(((c - 40) / 55) * 100);
 
-const ago = (ms: number) => {
+export const ago = (ms: number) => {
   const s = Math.round((Date.now() - ms) / 1000);
   return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`;
 };
-const diskUsed = (v?: Vitals | null) => {
+export const diskUsed = (v?: Vitals | null) => {
   const d = v?.storage?.[0];
   return d ? Math.round((100 * (d.total - d.free)) / d.total) : null;
 };
 // RAM in binary units (a 16 GB Mac shows 16), disks in decimal like Finder and df -H.
-const GIB = 2 ** 30;
-const size = (n: number, unit: number) => (n >= 1000 * unit ? `${(n / (unit === GIB ? 2 ** 40 : 1e12)).toFixed(1)} TB` : `${Math.round(n / unit)} GB`);
+export const GIB = 2 ** 30;
+export const size = (n: number, unit: number) => (n >= 1000 * unit ? `${(n / (unit === GIB ? 2 ** 40 : 1e12)).toFixed(1)} TB` : `${Math.round(n / unit)} GB`);
 /** "8 cores", "12 / 16 GB", "212 / 494 GB": the whole numbers behind each percentage. */
-const totals = (v?: Vitals | null) => {
+export const totals = (v?: Vitals | null) => {
   const d = v?.storage?.[0];
   return {
     cpu: v ? `${v.cores} cores` : undefined,
@@ -83,13 +123,14 @@ const totals = (v?: Vitals | null) => {
 
 type ItemProps = { mac: Mac; h?: Health; current: boolean; onPress: () => void; onLongPress: () => void };
 
-/** Every paired machine on one screen, as a list or as cards. Tap to open its deck, hold to rename or change its icon. */
-export function Fleet({ macs, current, view, onView, onSelect, onEdit, onClose }: {
+/** Every paired machine on one screen, as a list or as cards. Tap to open the machine, hold to rename or change its icon. */
+export function Fleet({ macs, current, view, onView, onOpen, onRunAll, onEdit, onClose }: {
   macs: Mac[];
   current: string | null;
   view: FleetView;
   onView: (v: FleetView) => void;
-  onSelect: (host: string) => void;
+  onOpen: (host: string) => void;
+  onRunAll: () => void;
   onEdit: (host: string, patch: MachinePatch) => void;
   onClose: () => void;
 }) {
@@ -111,6 +152,10 @@ export function Fleet({ macs, current, view, onView, onSelect, onEdit, onClose }
               </Pressable>
             ))}
           </View>
+          <Pressable onPress={onRunAll} hitSlop={8} style={({ pressed }) => [st.pill, st.pillRow, pressed && st.pressed]}>
+            <Symbol name="square-terminal" size={16} weight="medium" color={C.secondary} />
+            <Text style={st.pillText}>Run on all</Text>
+          </Pressable>
           <Pressable onPress={onClose} hitSlop={8} style={({ pressed }) => [st.pill, pressed && st.pressed]}>
             <Text style={st.pillText}>Done</Text>
           </Pressable>
@@ -119,7 +164,7 @@ export function Fleet({ macs, current, view, onView, onSelect, onEdit, onClose }
       <ScrollView contentContainerStyle={view === 'cards' ? st.grid : st.list}>
         {macs.map(m => (
           <View key={m.host} style={view === 'cards' ? { width: cardW } : undefined}>
-            <Item mac={m} h={health[m.host]} current={m.host === current} onPress={() => onSelect(m.host)} onLongPress={() => edit.open(m)} />
+            <Item mac={m} h={health[m.host]} current={m.host === current} onPress={() => onOpen(m.host)} onLongPress={() => edit.open(m)} />
           </View>
         ))}
       </ScrollView>
@@ -186,7 +231,7 @@ function Stat({ label, value, unit, detail, color, small }: { label: string; val
   );
 }
 
-function Bar({ label, value, detail }: { label: string; value?: number | null; detail?: string }) {
+export function Bar({ label, value, detail }: { label: string; value?: number | null; detail?: string }) {
   const p = Math.min(100, Math.max(0, value ?? 0));
   return (
     <View style={st.barBox}>
@@ -223,6 +268,7 @@ const st = StyleSheet.create({
   segOn: { backgroundColor: C.silver },
   pill: { height: 40, paddingHorizontal: 18, borderRadius: 20, justifyContent: 'center', ...glass },
   pillText: { color: C.text, fontSize: 15, fontWeight: '600' },
+  pillRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   pressed: { opacity: 0.6 },
   list: { gap: 10, paddingBottom: 36 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 16, paddingBottom: 36 },

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, NativeModules } from 'react-native';
-import type { Action, Deck, Mac, RunningApp, State, Vitals } from './types';
+import type { Action, AgentThread, Deck, DockerInfo, LoadPoint, Mac, Output, RunningApp, State, Vitals } from './types';
 
 const Native = NativeModules.HelmNative as {
   browse(timeoutMs: number): Promise<{ name: string; host: string; port: number }[]>;
@@ -57,6 +57,14 @@ export function client(m: Mac) {
     icon: (app: string) => ({ uri: `${base(m)}/icon?app=${encodeURIComponent(app)}`, headers: { authorization: `Bearer ${m.token}` } }),
     artwork: (v: string) => ({ uri: `${base(m)}/artwork?v=${encodeURIComponent(v)}`, headers: { authorization: `Bearer ${m.token}` } }),
     running: (): Promise<RunningApp[]> => request(m, 'GET', '/running'),
+    // The machine screen.
+    history: (): Promise<LoadPoint[]> => request(m, 'GET', '/history'),
+    shell: (command: string): Promise<Output> => request(m, 'POST', '/shell', { command }, 65000),
+    docker: (): Promise<DockerInfo> => request(m, 'GET', '/docker', undefined, 15000),
+    dockerAction: (id: string, action: 'start' | 'stop' | 'restart' | 'logs'): Promise<Output> => request(m, 'POST', '/docker', { id, action }, 65000),
+    power: (action: 'sleep' | 'restart' | 'lock'): Promise<Output> => request(m, 'POST', '/power', { action }, 20000),
+    agents: (): Promise<{ available: boolean; threads: AgentThread[] }> => request(m, 'GET', '/agents'),
+    send: (text: string, open = false): Promise<Output> => request(m, 'POST', '/send', { text, open }),
   };
 }
 export type Client = ReturnType<typeof client>;

@@ -97,8 +97,17 @@ export type Vitals = {
   cores: number;
   /** Bytes of RAM; missing from bridges older than this field. */
   memTotal?: number;
+  gpu?: { name: string; util: number; memUsed: number; memTotal: number; temp: number } | null;
   uptime: number;
 };
 
 /** A paired Mac, as remembered on this iPad. `id` is the bridge's stable id (missing for Macs paired before ids). */
 export type Mac = { name: string; host: string; port: number; token: string; id?: string; icon?: string };
+
+/** What a command printed, failing or not. */
+export type Output = { ok: boolean; code: number; output: string };
+export type LoadPoint = { t: number; cpu: number | null; memory: number | null };
+export type Container = { id: string; name: string; image: string; state: string; status: string; cpu: number | null; memory: string | null };
+export type DockerInfo = { available: boolean; error?: string; containers: Container[] };
+/** A T3 Code thread on that machine: working, waiting on you, done, or failed. */
+export type AgentThread = { title: string; project: string | null; provider: string; at: string; state: 'working' | 'waiting' | 'done' | 'error' };
