@@ -49,6 +49,10 @@ class HelmNative: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
     UserDefaults.standard.set(json, forKey: "helm.store")
     resolve(nil)
   }
+
+  @objc func setClipboard(_ text: String) {
+    DispatchQueue.main.async { UIPasteboard.general.string = text }
+  }
 }
 
 /// SF Symbol image view for keys. `bounce` replays the symbol's bounce effect whenever it changes.

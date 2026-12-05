@@ -6,10 +6,13 @@ const Native = NativeModules.HelmNative as {
   browse(timeoutMs: number): Promise<{ name: string; host: string; port: number }[]>;
   load(): Promise<string | null>;
   save(json: string): Promise<void>;
+  setClipboard(text: string): void;
   getConstants?: () => { deviceName: string };
   deviceName?: string;
 };
 export const deviceName = Native.getConstants?.().deviceName ?? Native.deviceName ?? 'iPad';
+/** Puts text on the iPad's clipboard. */
+export const copyText = (text: string) => Native.setClipboard(text);
 export const browse = (ms = 2500) => Native.browse(ms);
 
 const base = (m: { host: string; port: number }) => `http://${m.host}:${m.port}`;

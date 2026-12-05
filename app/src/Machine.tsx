@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Svg, { Polyline } from 'react-native-svg';
-import { client } from './api';
+import { client, copyText } from './api';
 import { dialog, DialogHost } from './Dialog';
 import { ago, Bar, diskUsed, GIB, heat, size, totals, useHealth } from './Fleet';
 import { machineIcon } from './MachineEdit';
@@ -164,21 +164,25 @@ export function Machine({ mac, onBack, onDeck }: { mac: Mac; onBack: () => void;
 const STATE_LABEL = { working: 'Working', waiting: 'Needs you', done: 'Done', error: 'Failed' };
 const STATE_COLOR = { working: 'rgba(95,208,138,0.22)', waiting: 'rgba(240,160,75,0.3)', done: 'rgba(255,255,255,0.08)', error: 'rgba(239,95,95,0.28)' };
 
-/** The same command on every machine at once; each machine's output as it comes back. */
 const COMMON = ['uptime', 'df -h', 'docker ps', 'helm-bridge update', 'docker system df'];
 
+/** One command on every machine at once, or on one picked machine; each machine's output as it comes back. */
 export function RunAll({ macs, visible, onClose, recents, onRan }: {
   macs: Mac[]; visible: boolean; onClose: () => void; recents: string[]; onRan: (cmd: string) => void;
 }) {
   const [results, setResults] = useState<Record<string, Output | null>>({});
   const [command, setCommand] = useState('');
+  const [only, setOnly] = useState<string | null>(null); // one machine's host, or null for all
+  const [copied, setCopied] = useState<string | null>(null);
+  const targets = macs.filter(m => !only || m.host === only);
   const run = async (cmd: string) => {
-    if (!(await dialog.confirm({ title: `Run on all ${macs.length} machines?`, detail: cmd, action: 'Run everywhere', destructive: true,
-      message: macs.map(m => m.name).join(', ') }))) return;
+    const title = targets.length === 1 ? `Run on ${targets[0].name}?` : `Run on all ${targets.length} machines?`;
+    if (!(await dialog.confirm({ title, detail: cmd, action: targets.length === 1 ? 'Run' : 'Run everywhere', destructive: true,
+      message: targets.length === 1 ? undefined : targets.map(m => m.name).join(', ') }))) return;
     onRan(cmd);
     setCommand(cmd);
-    setResults(Object.fromEntries(macs.map(m => [m.host, null])));
-    for (const m of macs) {
+    setResults(Object.fromEntries(targets.map(m => [m.host, null])));
+    for (const m of targets) {
       client(m).shell(cmd).then(
         out => setResults(r => ({ ...r, [m.host]: out })),
         (e: any) => setResults(r => ({ ...r, [m.host]: { ok: false, code: 1, output: e.status === 404 ? 'Update its bridge.' : e.message } })),
@@ -190,16 +194,20 @@ export function RunAll({ macs, visible, onClose, recents, onRan }: {
       <View style={st.scrim}>
         <View style={[st.sheet, st.sheetTall]}>
           <View style={st.sheetHead}>
-            <Text style={st.sheetTitle}>Run on all machines</Text>
+            <Text style={st.sheetTitle}>Run a command</Text>
             <Pill label="Done" onPress={() => { setResults({}); onClose(); }} />
           </View>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.suggest} style={st.suggestRow}>
+            <Pill label="All machines" symbol="layers" on={!only} onPress={() => setOnly(null)} />
+            {macs.map(m => <Pill key={m.host} label={m.name} symbol={machineIcon(m)} on={only === m.host} onPress={() => setOnly(m.host)} />)}
+          </ScrollView>
           <Prompt placeholder="e.g. helm-bridge update, uptime, docker ps" action="Run" symbol="play" onSubmit={run} />
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.suggest} style={st.suggestRow}>
             {recents.map(c => <Pill key={`r${c}`} label={c} symbol="history" onPress={() => run(c)} />)}
             {COMMON.filter(c => !recents.includes(c)).map(c => <Pill key={c} label={c} onPress={() => run(c)} />)}
           </ScrollView>
           <ScrollView contentContainerStyle={st.results}>
-            {Object.keys(results).length > 0 && macs.map(m => {
+            {macs.filter(m => m.host in results).map(m => {
               const r = results[m.host];
               return (
                 <View key={m.host} style={st.result}>
@@ -207,12 +215,18 @@ export function RunAll({ macs, visible, onClose, recents, onRan }: {
                     <Symbol name={machineIcon(m)} size={16} weight="medium" color={C.secondary} />
                     <Text style={st.itemTitle}>{m.name}</Text>
                     {!r ? <ActivityIndicator size="small" color={C.silver} /> : <Text style={[st.code, { color: r.ok ? C.ok : C.danger }]}>{r.ok ? 'ok' : `exit ${r.code}`}</Text>}
+                    {r?.output ? (
+                      <View style={st.copy}>
+                        <Mini symbol={copied === m.host ? 'check' : 'copy'} label="Copy output"
+                          onPress={() => { copyText(r.output); setCopied(m.host); setTimeout(() => setCopied(c => (c === m.host ? null : c)), 1500); }} />
+                      </View>
+                    ) : null}
                   </View>
                   {r && <Text style={st.mono} selectable>{r.output || '(no output)'}</Text>}
                 </View>
               );
             })}
-            {!Object.keys(results).length && <Text style={st.muted}>{command ? '' : 'Runs in each machine\'s login shell, in parallel.'}</Text>}
+            {!Object.keys(results).length && <Text style={st.muted}>{command ? '' : 'Runs in each machine\'s login shell, in parallel. Pick one machine above to run on it alone.'}</Text>}
           </ScrollView>
         </View>
         <DialogHost />
@@ -301,10 +315,10 @@ const Mini = ({ symbol, label, onPress }: { symbol: string; label: string; onPre
     <Symbol name={symbol} size={18} weight="medium" color={C.secondary} />
   </Pressable>
 );
-const Pill = ({ label, symbol, onPress }: { label: string; symbol?: string; onPress: () => void }) => (
-  <Pressable onPress={onPress} hitSlop={8} style={({ pressed }) => [st.pill, pressed && st.pressed]}>
-    {symbol && <Symbol name={symbol} size={16} weight="medium" color={C.secondary} />}
-    <Text style={st.pillText}>{label}</Text>
+const Pill = ({ label, symbol, on, onPress }: { label: string; symbol?: string; on?: boolean; onPress: () => void }) => (
+  <Pressable onPress={onPress} hitSlop={8} style={({ pressed }) => [st.pill, on && st.pillOn, pressed && st.pressed]}>
+    {symbol && <Symbol name={symbol} size={16} weight="medium" color={on ? C.bg : C.secondary} />}
+    <Text style={[st.pillText, on && st.pillTextOn]}>{label}</Text>
   </Pressable>
 );
 
@@ -342,6 +356,9 @@ const st = StyleSheet.create({
   chipText: { color: C.text, fontSize: 12, fontWeight: '700' },
   pill: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 40, paddingHorizontal: 18, borderRadius: 20, ...glass },
   pillText: { color: C.text, fontSize: 15, fontWeight: '600' },
+  pillOn: { backgroundColor: C.silver },
+  pillTextOn: { color: C.bg },
+  copy: { marginLeft: 'auto' },
   scrim: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', alignItems: 'center', justifyContent: 'center', padding: 40 },
   sheet: { width: '100%', maxWidth: 760, maxHeight: '85%', borderRadius: 24, padding: 22, gap: 14, backgroundColor: C.raised, borderWidth: StyleSheet.hairlineWidth, borderColor: C.hairline },
   sheetTall: { height: '85%' },
