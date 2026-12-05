@@ -165,12 +165,17 @@ const STATE_LABEL = { working: 'Working', waiting: 'Needs you', done: 'Done', er
 const STATE_COLOR = { working: 'rgba(95,208,138,0.22)', waiting: 'rgba(240,160,75,0.3)', done: 'rgba(255,255,255,0.08)', error: 'rgba(239,95,95,0.28)' };
 
 /** The same command on every machine at once; each machine's output as it comes back. */
-export function RunAll({ macs, visible, onClose }: { macs: Mac[]; visible: boolean; onClose: () => void }) {
+const COMMON = ['uptime', 'df -h', 'docker ps', 'helm-bridge update', 'docker system df'];
+
+export function RunAll({ macs, visible, onClose, recents, onRan }: {
+  macs: Mac[]; visible: boolean; onClose: () => void; recents: string[]; onRan: (cmd: string) => void;
+}) {
   const [results, setResults] = useState<Record<string, Output | null>>({});
   const [command, setCommand] = useState('');
   const run = async (cmd: string) => {
     if (!(await dialog.confirm({ title: `Run on all ${macs.length} machines?`, detail: cmd, action: 'Run everywhere', destructive: true,
       message: macs.map(m => m.name).join(', ') }))) return;
+    onRan(cmd);
     setCommand(cmd);
     setResults(Object.fromEntries(macs.map(m => [m.host, null])));
     for (const m of macs) {
@@ -189,6 +194,10 @@ export function RunAll({ macs, visible, onClose }: { macs: Mac[]; visible: boole
             <Pill label="Done" onPress={() => { setResults({}); onClose(); }} />
           </View>
           <Prompt placeholder="e.g. helm-bridge update, uptime, docker ps" action="Run" symbol="play" onSubmit={run} />
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.suggest} style={st.suggestRow}>
+            {recents.map(c => <Pill key={`r${c}`} label={c} symbol="history" onPress={() => run(c)} />)}
+            {COMMON.filter(c => !recents.includes(c)).map(c => <Pill key={c} label={c} onPress={() => run(c)} />)}
+          </ScrollView>
           <ScrollView contentContainerStyle={st.results}>
             {Object.keys(results).length > 0 && macs.map(m => {
               const r = results[m.host];
@@ -341,6 +350,8 @@ const st = StyleSheet.create({
   spin: { margin: 30 },
   outBox: { flexGrow: 0 },
   results: { gap: 12, paddingBottom: 12 },
+  suggestRow: { flexGrow: 0 },
+  suggest: { gap: 8 },
   result: { borderRadius: 14, padding: 14, gap: 8, backgroundColor: 'rgba(0,0,0,0.3)' },
   resultHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   code: { fontSize: 13, fontWeight: '700', marginBottom: 6 },

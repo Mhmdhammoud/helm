@@ -69,7 +69,7 @@ export function client(m: Mac) {
 }
 export type Client = ReturnType<typeof client>;
 
-type Store = { macs: Mac[]; current: string | null; fleetView?: 'list' | 'cards' };
+type Store = { macs: Mac[]; current: string | null; fleetView?: 'list' | 'cards'; recents?: string[] };
 
 /** Paired Macs and which one is active, persisted on the iPad. */
 export function useMacs() {
@@ -104,6 +104,9 @@ export function useMacs() {
     /** Your own name or icon for a machine; it stays on the iPad, the machine itself isn't renamed. */
     edit: (host: string, patch: { name?: string; icon?: string }) => store && update({ ...store, macs: store.macs.map(m => (m.host === host ? { ...m, ...patch } : m)) }),
     setFleetView: (fleetView: 'list' | 'cards') => store && update({ ...store, fleetView }),
+    /** Commands run on all machines, newest first. */
+    recents: store?.recents ?? [],
+    addRecent: (cmd: string) => store && update({ ...store, recents: [cmd, ...(store.recents ?? []).filter(c => c !== cmd)].slice(0, 8) }),
   };
 }
 

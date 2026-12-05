@@ -92,7 +92,7 @@ export default function App() {
       <Backdrop />
       {screen}
       <Alerts macs={macs.macs} onOpen={openMachine} />
-      <RunAll macs={macs.macs} visible={runAll} onClose={() => setRunAll(false)} />
+      <RunAll macs={macs.macs} visible={runAll} onClose={() => setRunAll(false)} recents={macs.recents} onRan={macs.addRecent} />
       <DialogHost />
       <Splash ready={macs.loaded && (!macs.current || !!deck || !!deckError)} />
     </GestureHandlerRootView>
