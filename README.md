@@ -16,10 +16,11 @@ There's no App Store build yet: you build the iPad app yourself with Xcode (see 
 ## Set up a Mac
 
 ```sh
-node bridge/server.js --install    # runs at login (LaunchAgent); --uninstall removes it
+node bridge/server.js --install    # runs at login (LaunchAgent) and adds the helm-bridge command
 node bridge/server.js              # or run it in the foreground
 ```
 
+After that, use `helm-bridge` (`helm-bridge help` lists its commands; `helm-bridge uninstall` removes it all).
 `--install` asks for everything up front: notifications (pairing codes), your admin password (fan control), and
 on the bridge's first start, Accessibility. Declining one is fine; it's asked again the first time it's needed.
 The login item runs through a small "Helm Bridge" app, so macOS asks for permissions under that name
@@ -38,7 +39,7 @@ volume, Shortcuts, Hush, fans) answer "only work on a Mac".
 
 ```sh
 node bridge/server.js --install    # systemd user unit "helm-bridge", kept running while logged out
-node bridge/server.js --code       # the pairing code the iPad is waiting for
+helm-bridge pair                   # the pairing code the iPad is waiting for
 ```
 
 A paired iPad can run shell commands, and Linux boxes are often on the internet, so on Linux the bridge
@@ -52,8 +53,8 @@ Open Helm; every machine running the bridge is listed: on the local network over
 [Tailscale](https://tailscale.com) tailnet through any bridge the iPad can already reach (Bonjour doesn't cross
 Tailscale; that bridge asks its tailnet peers who answers as Helm). Anything else: **Add by address**. Tap one, and the Mac shows a
 6-digit code in a dialog (a Linux desktop as a notification); type it on the iPad. On any machine,
-`node bridge/server.js --code` prints the current code. Pair as many Macs as you like and switch from the top bar.
-`node bridge/server.js --unpair-all` forgets every iPad. Anyone paired can run scripts on the Mac,
+`helm-bridge pair` prints the current code. Pair as many Macs as you like and switch from the top bar.
+`helm-bridge unpair-all` forgets every iPad. Anyone paired can run scripts on the Mac,
 as with any Stream Deck, so pair only your own devices.
 
 ## Use

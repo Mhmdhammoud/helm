@@ -11,7 +11,7 @@
 // Anyone with the token can run scripts on this Mac, as with any Stream Deck: keep it on your own network.
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomInt } from 'node:crypto';
-import { chmodSync, copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, hostname } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -413,6 +413,7 @@ async function install() {
   await installFans(SUPPORT).catch(() => console.log('Fan control skipped; a fan key will ask for the password again.'));
   await realExec('launchctl', ['bootstrap', `gui/${process.getuid()}`, LAUNCH_AGENT]);
   console.log(`Helm bridge installed; it starts at login. Log: ${log}`);
+  installCli();
 }
 
 // Linux: a systemd user unit, plus lingering so it runs with nobody logged in (servers, a box you SSH into).
@@ -427,11 +428,13 @@ async function installLinux() {
   await realExec('systemctl', ['--user', 'restart', 'helm-bridge']);
   await realExec('loginctl', ['enable-linger']).catch(() => console.log('Could not enable lingering; run `sudo loginctl enable-linger $USER` so it runs while logged out.'));
   console.log(`Helm bridge installed (systemd user unit helm-bridge). Log: ${log}`);
+  installCli();
 }
 
 async function uninstallLinux() {
   await realExec('systemctl', ['--user', 'disable', '--now', 'helm-bridge']).catch(() => {});
   rmSync(UNIT, { force: true });
+  removeCli();
   console.log('Helm bridge uninstalled.');
 }
 
@@ -459,15 +462,47 @@ function printCode() {
 
 async function uninstall(quiet) {
   await realExec('launchctl', ['bootout', `gui/${process.getuid()}/app.helm.bridge`]).catch(() => {});
-  if (!quiet) { rmSync(LAUNCH_AGENT, { force: true }); console.log('Helm bridge uninstalled.'); }
+  if (!quiet) { rmSync(LAUNCH_AGENT, { force: true }); removeCli(); console.log('Helm bridge uninstalled.'); }
 }
 
+// The `helm-bridge` command: a two-line script on the PATH that runs this file with the same node the service
+// uses. Homebrew's bin on a Mac (already on the PATH, no sudo), else ~/.local/bin (on most Linux logins' PATH).
+// A same-named file that isn't ours is left alone.
+const CLI = 'helm-bridge', MARK = 'Helm bridge command line';
+const HOME_BIN = join(homedir(), '.local/bin');
+const cliDirs = () => [...(LINUX ? [] : ['/opt/homebrew/bin', '/usr/local/bin']), HOME_BIN];
+const ours = bin => !existsSync(bin) || readFileSync(bin, 'utf8').includes(MARK);
+const writable = d => { try { accessSync(d, constants.W_OK); return true; } catch { return false; } };
+export function installCli() {
+  const dir = cliDirs().find(d => writable(d) && ours(join(d, CLI))) ?? HOME_BIN;
+  const bin = join(dir, CLI);
+  if (!ours(bin)) return console.log(`Skipped the ${CLI} command: ${bin} is something else.`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(bin, `#!/bin/sh
+# ${MARK}, written by \`${CLI} install\`. Run \`${CLI} help\`.
+[ $# -eq 0 ] && set -- help
+exec "${process.execPath}" "${fileURLToPath(import.meta.url)}" "$@"
+`, { mode: 0o755 });
+  const onPath = (process.env.PATH ?? '').split(':').includes(dir);
+  console.log(`Installed the ${CLI} command: ${bin}${onPath ? '' : ` (add ${dir} to your PATH)`}. Try \`${CLI} pair\`.`);
+}
+function removeCli() {
+  for (const d of cliDirs()) if (existsSync(join(d, CLI)) && ours(join(d, CLI))) rmSync(join(d, CLI));
+}
+
+const USAGE = `helm-bridge: the Helm bridge
+  helm-bridge pair         show the pairing code the iPad is waiting for
+  helm-bridge install      run the bridge at login (and install this command)
+  helm-bridge uninstall    stop it and remove it
+  helm-bridge unpair-all   forget every paired iPad`;
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const arg = process.argv[2];
-  if (arg === '--install') await (LINUX ? installLinux() : install());
-  else if (arg === '--uninstall') await (LINUX ? uninstallLinux() : uninstall());
-  else if (arg === '--code') printCode();
-  else if (arg === '--unpair-all') { rmSync(join(SUPPORT, 'tokens.json'), { force: true }); console.log('Forgot every paired iPad.'); }
+  const arg = process.argv[2]?.replace(/^--/, ''); // `helm-bridge pair` and the older `server.js --code` both work
+  if (arg === 'install') await (LINUX ? installLinux() : install());
+  else if (arg === 'uninstall') await (LINUX ? uninstallLinux() : uninstall());
+  else if (arg === 'pair' || arg === 'code') printCode();
+  else if (arg === 'unpair-all') { rmSync(join(SUPPORT, 'tokens.json'), { force: true }); console.log('Forgot every paired iPad.'); }
+  else if (arg) { console.log(USAGE); process.exitCode = arg === 'help' || arg === 'h' ? 0 : 1; }
   else {
     const name = LINUX ? hostname() : await realExec('scutil', ['--get', 'ComputerName']).catch(() => 'Mac');
     const host = await listenHost();
