@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AppState, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { client } from './api';
 import { machineIcon, type MachinePatch, useMachineEdit } from './MachineEdit';
 import { Symbol } from './Symbol';
@@ -46,6 +47,18 @@ function useFleet(macs: Mac[]) {
   }, [macs]);
   return cache;
 }
+
+// Load colours: calm green, then yellow, orange, red as it fills. heat() reads the colour at any percentage.
+const STOPS: [number, [number, number, number]][] = [[0, [95, 208, 138]], [50, [230, 212, 90]], [75, [240, 160, 75]], [100, [239, 95, 95]]];
+const heat = (p: number) => {
+  const x = Math.max(0, Math.min(100, p));
+  const i = Math.max(1, STOPS.findIndex(([at]) => at >= x));
+  const [a, ca] = STOPS[i - 1], [b, cb] = STOPS[i];
+  const t = (x - a) / (b - a);
+  return `rgb(${ca.map((c, k) => Math.round(c + (cb[k] - c) * t)).join(',')})`;
+};
+// Temperature on the same scale: 40° and under is calm, 95° is red.
+const tempHeat = (c: number) => heat(((c - 40) / 55) * 100);
 
 const ago = (ms: number) => {
   const s = Math.round((Date.now() - ms) / 1000);
@@ -133,7 +146,7 @@ function Row({ mac, h, current, onPress, onLongPress }: ItemProps) {
         <Stat label="CPU" value={v?.cpu} unit="%" detail={t.cpu} />
         <Stat label="Memory" value={v?.memory} unit="%" detail={t.memory} />
         <Stat label="Disk" value={diskUsed(v)} unit="%" detail={t.disk} />
-        <Stat label="Temp" value={v?.thermal?.cpu} unit="°" hot={80} small />
+        <Stat label="Temp" value={v?.thermal?.cpu} unit="°" color={v?.thermal?.cpu != null ? tempHeat(v.thermal.cpu) : undefined} small />
       </View>
     </Pressable>
   );
@@ -151,7 +164,7 @@ function Card({ mac, h, current, onPress, onLongPress }: ItemProps) {
       </View>
       <View>
         <Text style={st.name} numberOfLines={1}>{mac.name}</Text>
-        {h?.error ? <Down h={h} /> : <Text style={st.sub}>{temp != null ? `${temp}°` : ' '}</Text>}
+        {h?.error ? <Down h={h} /> : <Text style={[st.sub, temp != null && { color: tempHeat(temp) }]}>{temp != null ? `${temp}°` : ' '}</Text>}
       </View>
       <View style={[st.bars, h?.error && st.stale]}>
         <Bar label="CPU" value={v?.cpu} detail={t.cpu} />
@@ -162,10 +175,11 @@ function Card({ mac, h, current, onPress, onLongPress }: ItemProps) {
   );
 }
 
-function Stat({ label, value, unit, detail, hot = 90, small }: { label: string; value?: number | null; unit: string; detail?: string; hot?: number; small?: boolean }) {
+function Stat({ label, value, unit, detail, color, small }: { label: string; value?: number | null; unit: string; detail?: string; color?: string; small?: boolean }) {
+  const c = color ?? (value != null ? heat(value) : C.text);
   return (
     <View style={[st.stat, small && st.statSmall]}>
-      <Text style={[st.value, value != null && value >= hot && st.hot]}>{value == null ? '–' : `${value}${unit}`}</Text>
+      <Text style={[st.value, { color: c }]}>{value == null ? '–' : `${value}${unit}`}</Text>
       <Text style={st.label}>{label.toUpperCase()}</Text>
       <Text style={st.detail} numberOfLines={1}>{detail ?? ' '}</Text>
     </View>
@@ -173,16 +187,26 @@ function Stat({ label, value, unit, detail, hot = 90, small }: { label: string; 
 }
 
 function Bar({ label, value, detail }: { label: string; value?: number | null; detail?: string }) {
-  const hot = (value ?? 0) >= 90;
+  const p = Math.min(100, Math.max(0, value ?? 0));
   return (
     <View style={st.barBox}>
       <View style={st.between}>
-        <Text style={st.label} numberOfLines={1}>{label.toUpperCase()}{detail ? <Text style={st.detail}>{`  ${detail}`}</Text> : null}</Text>
-        <Text style={[st.barValue, hot && st.hot]}>{value == null ? '–' : `${value}%`}</Text>
+        <View style={st.barLabel}>
+          <Text style={st.label}>{label.toUpperCase()}</Text>
+          {detail && <Text style={st.detail} numberOfLines={1}>{detail}</Text>}
+        </View>
+        <Text style={[st.barValue, { color: value != null ? heat(value) : C.dim }]}>{value == null ? '–' : `${value}%`}</Text>
       </View>
-      <View style={st.track}>
-        <View style={[st.fill, { width: `${Math.min(100, value ?? 0)}%`, backgroundColor: hot ? C.danger : C.silver }]} />
-      </View>
+      {/* The gradient spans the whole track, so a fuller bar reaches further into orange and red. */}
+      <Svg width="100%" height={8}>
+        <Defs>
+          <LinearGradient id="heat" x1="0" y1="0" x2="100%" y2="0" gradientUnits="userSpaceOnUse">
+            {STOPS.map(([at]) => <Stop key={at} offset={`${at}%`} stopColor={heat(at)} />)}
+          </LinearGradient>
+        </Defs>
+        <Rect width="100%" height={8} rx={4} fill="rgba(255,255,255,0.1)" />
+        {p > 0 && <Rect width={`${p}%`} height={8} rx={4} fill="url(#heat)" />}
+      </Svg>
     </View>
   );
 }
@@ -209,20 +233,18 @@ const st = StyleSheet.create({
   dot: { width: 9, height: 9, borderRadius: 5 },
   nameBox: { flex: 1, gap: 2 },
   name: { color: C.text, fontSize: 18, fontWeight: '600' },
-  sub: { color: C.dim, fontSize: 13, marginTop: 2 },
+  sub: { color: C.dim, fontSize: 15, fontWeight: '600', marginTop: 2 },
   err: { color: C.danger, fontSize: 13, marginTop: 2 },
   stats: { flexDirection: 'row' },
   stale: { opacity: 0.35 },
-  stat: { width: 124, alignItems: 'flex-end' },
-  statSmall: { width: 72 },
-  detail: { color: C.dim, fontSize: 12, fontWeight: '500', letterSpacing: 0, marginTop: 2, fontVariant: ['tabular-nums'] },
-  value: { color: C.text, fontSize: 22, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  hot: { color: C.danger },
-  label: { color: C.label, fontSize: 11, fontWeight: '600', letterSpacing: 0.6, marginTop: 1 },
-  bars: { gap: 10 },
+  stat: { width: 140, alignItems: 'flex-end' },
+  statSmall: { width: 84 },
+  detail: { color: C.dim, fontSize: 14, fontWeight: '500', marginTop: 2, fontVariant: ['tabular-nums'] },
+  value: { color: C.text, fontSize: 32, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  label: { color: C.label, fontSize: 12, fontWeight: '600', letterSpacing: 0.6, marginTop: 1 },
+  bars: { gap: 14 },
   barBox: { gap: 5 },
-  between: { flexDirection: 'row', justifyContent: 'space-between', gap: 8 },
-  barValue: { color: C.text, fontSize: 14, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  track: { height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.1)', overflow: 'hidden' },
-  fill: { height: '100%', borderRadius: 2 },
+  between: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', gap: 8 },
+  barValue: { color: C.text, fontSize: 28, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  barLabel: { flexShrink: 1, justifyContent: 'flex-end' },
 });
