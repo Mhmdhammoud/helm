@@ -69,7 +69,19 @@ export function makeOps({ exec, runner, platform = process.platform, home = home
   const mac = platform === 'darwin';
   const shell = mac ? '/bin/zsh' : process.env.SHELL || '/bin/sh';
   // Launchd and systemd start us with a short PATH; Docker lives in Homebrew or /usr/local on a Mac.
-  const docker = (args, timeout) => exec('docker', args, timeout);
+  // A Linux account added to the docker group after its session started doesn't have the group yet (the bridge
+  // runs under that session); `sg docker` applies it without logging out.
+  const sq = a => `'${String(a).replace(/'/g, `'\\''`)}'`;
+  const denied = e => !mac && /permission denied/i.test(`${e.stderr ?? ''}${e.stdout ?? ''}${e.message}`);
+  const docker = (args, timeout) => exec('docker', args, timeout).catch(e => {
+    if (!denied(e)) throw e;
+    return exec('sg', ['docker', '-c', ['docker', ...args].map(sq).join(' ')], timeout);
+  });
+  // Logs come on stdout and stderr both, so they go through a shell to merge them.
+  const dockerLogs = id => {
+    const cmd = `docker logs --tail 80 ${sq(id)} 2>&1`;
+    return exec('/bin/sh', ['-c', cmd], 15_000).catch(e => (denied(e) ? exec('sg', ['docker', '-c', cmd], 15_000) : Promise.reject(e)));
+  };
 
   // An hour of CPU and memory, one point every 30s, sampled whether or not anyone is looking.
   const history = [];
@@ -121,7 +133,7 @@ export function makeOps({ exec, runner, platform = process.platform, home = home
 
     dockerAction({ id, action }) {
       if (!/^[\w.-]{1,128}$/.test(String(id))) throw new BadRequest('bad container id');
-      if (action === 'logs') return captured(() => exec('/bin/sh', ['-c', 'docker logs --tail 80 "$1" 2>&1', 'sh', id], 15_000));
+      if (action === 'logs') return captured(() => dockerLogs(id));
       if (!['start', 'stop', 'restart'].includes(action)) throw new BadRequest(`unknown docker action: ${action}`);
       return captured(() => docker([action, id], 60_000));
     },
