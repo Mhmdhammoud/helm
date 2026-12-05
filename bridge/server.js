@@ -490,8 +490,25 @@ function removeCli() {
   for (const d of cliDirs()) if (existsSync(join(d, CLI)) && ours(join(d, CLI))) rmSync(join(d, CLI));
 }
 
+// `update`: the newest bridge from GitHub, then a restart. A git checkout pulls (and keeps local work);
+// an installed copy is replaced from master's tarball, so machines don't need git.
+const REPO_TARBALL = 'https://codeload.github.com/Mhmdhammoud/helm/tar.gz/refs/heads/master';
+async function update() {
+  const dir = dirname(fileURLToPath(import.meta.url));
+  const git = await realExec('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree']).then(() => true, () => false);
+  if (git) console.log(await realExec('git', ['-C', dir, 'pull', '--ff-only']));
+  else {
+    await realExec('sh', ['-c', 'curl -fsSL "$1" | tar -xz -C "$2" --strip-components=2 helm-master/bridge', 'sh', REPO_TARBALL, dir]);
+    console.log(`Updated ${dir} from GitHub.`);
+  }
+  await (LINUX ? realExec('systemctl', ['--user', 'restart', 'helm-bridge'])
+    : realExec('launchctl', ['kickstart', '-k', `gui/${process.getuid()}/app.helm.bridge`])).catch(() => console.log('Not installed as a service; restart it yourself.'));
+  console.log('Helm bridge restarted.');
+}
+
 const USAGE = `helm-bridge: the Helm bridge
   helm-bridge pair         show the pairing code the iPad is waiting for
+  helm-bridge update       get the newest bridge from GitHub and restart it
   helm-bridge install      run the bridge at login (and install this command)
   helm-bridge uninstall    stop it and remove it
   helm-bridge unpair-all   forget every paired iPad`;
@@ -501,6 +518,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (arg === 'install') await (LINUX ? installLinux() : install());
   else if (arg === 'uninstall') await (LINUX ? uninstallLinux() : uninstall());
   else if (arg === 'pair' || arg === 'code') printCode();
+  else if (arg === 'update') await update();
   else if (arg === 'unpair-all') { rmSync(join(SUPPORT, 'tokens.json'), { force: true }); console.log('Forgot every paired iPad.'); }
   else if (arg) { console.log(USAGE); process.exitCode = arg === 'help' || arg === 'h' ? 0 : 1; }
   else {

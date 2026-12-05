@@ -20,7 +20,8 @@ node bridge/server.js --install    # runs at login (LaunchAgent) and adds the he
 node bridge/server.js              # or run it in the foreground
 ```
 
-After that, use `helm-bridge` (`helm-bridge help` lists its commands; `helm-bridge uninstall` removes it all).
+After that, use `helm-bridge`: `helm-bridge pair` shows the pairing code, `helm-bridge update` gets the newest bridge
+and restarts it, `helm-bridge help` lists the rest, and `helm-bridge uninstall` removes it all.
 `--install` asks for everything up front: notifications (pairing codes), your admin password (fan control), and
 on the bridge's first start, Accessibility. Declining one is fine; it's asked again the first time it's needed.
 The login item runs through a small "Helm Bridge" app, so macOS asks for permissions under that name
