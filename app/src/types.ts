@@ -99,4 +99,4 @@ export type Vitals = {
 };
 
 /** A paired Mac, as remembered on this iPad. `id` is the bridge's stable id (missing for Macs paired before ids). */
-export type Mac = { name: string; host: string; port: number; token: string; id?: string };
+export type Mac = { name: string; host: string; port: number; token: string; id?: string; icon?: string };

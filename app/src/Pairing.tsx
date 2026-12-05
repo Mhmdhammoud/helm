@@ -10,6 +10,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { browse, pairFinish, pairStart, tailnet } from './api';
+import { machineIcon, type MachinePatch, useMachineEdit } from './MachineEdit';
 import { Backdrop } from './Backdrop';
 import { PairingGlow } from './PairingGlow';
 import { Symbol } from './Symbol';
@@ -34,11 +35,12 @@ const friendly = (msg: string) =>
   : msg;
 
 /** Lists Macs running the Helm bridge (Bonjour) and pairs with one using the code it shows. */
-export function Pairing({ macs, onPaired, onSelect, onForget, onClose }: {
+export function Pairing({ macs, onPaired, onSelect, onForget, onEdit, onClose }: {
   macs: Mac[];
   onPaired: (m: Mac) => void;
   onSelect: (host: string) => void;
   onForget: (host: string) => void;
+  onEdit: (host: string, patch: MachinePatch) => void;
   onClose?: () => void;
 }) {
   const [found, setFound] = useState<Found[]>([]);
@@ -82,11 +84,13 @@ export function Pairing({ macs, onPaired, onSelect, onForget, onClose }: {
     Alert.prompt('Add a Mac by address', 'Its hostname or IP, e.g. Mac-mini.local', host =>
       host?.trim() && start({ name: host.trim(), host: host.trim(), port: 7733 }));
 
+  const edit = useMachineEdit(onEdit);
   const forget = (m: Mac) =>
     Alert.alert(`Forget ${m.name}?`, 'You will need to pair again.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Forget', style: 'destructive', onPress: () => onForget(m.host) },
     ]);
+  const manage = (m: Mac) => edit.open(m, [{ text: 'Forget', style: 'destructive', onPress: () => forget(m) }]);
 
   const paired = new Set(macs.flatMap(m => [m.host, m.id, m.name]));
   const unpaired = found.filter(f => !paired.has(f.host) && !(f.id && paired.has(f.id)) && !paired.has(f.name));
@@ -119,8 +123,8 @@ export function Pairing({ macs, onPaired, onSelect, onForget, onClose }: {
               <Text style={st.label}>YOUR MACS</Text>
               <View style={st.cards}>
                 {macs.map(m => (
-                  <MacCard key={m.host} name={m.name} detail={online(m.host) ? 'Online' : m.host} online={online(m.host)} cta="Connect"
-                    onPress={() => onSelect(m.host)} onLongPress={() => forget(m)} />
+                  <MacCard key={m.host} name={m.name} icon={machineIcon(m)} detail={online(m.host) ? 'Online' : m.host} online={online(m.host)} cta="Connect"
+                    onPress={() => onSelect(m.host)} onLongPress={() => manage(m)} />
                 ))}
               </View>
             </>
@@ -146,17 +150,19 @@ export function Pairing({ macs, onPaired, onSelect, onForget, onClose }: {
               : found.length
                 ? 'Every Mac on this network is already paired.'
                 : 'Looking for Macs… Run the Helm bridge on a Mac and it appears here.'}
-            {macs.length > 0 ? '  Touch and hold one of your Macs to forget it.' : ''}
+            {macs.length > 0 ? '  Touch and hold one of your Macs to rename it, change its icon or forget it.' : ''}
           </Text>
           {error && <Text style={st.error}>{error}</Text>}
         </ScrollView>
       )}
+      {edit.picker}
     </View>
   );
 }
 
-function MacCard({ name, detail, online, cta, busy, onPress, onLongPress }: {
+function MacCard({ name, icon, detail, online, cta, busy, onPress, onLongPress }: {
   name: string;
+  icon?: string;
   detail: string;
   online: boolean;
   cta: string;
@@ -171,7 +177,7 @@ function MacCard({ name, detail, online, cta, busy, onPress, onLongPress }: {
       onPressIn={() => { press.value = withSpring(1, SPRING); }} onPressOut={() => { press.value = withSpring(0, SPRING); }}>
       <Animated.View style={[st.card, body]}>
         <View style={st.cardTop}>
-          <Symbol name={macSymbol(name)} size={52} weight="light" color={C.text} />
+          <Symbol name={icon ?? macSymbol(name)} size={52} weight="light" color={C.text} />
           <View style={[st.dot, online && st.dotOn]} />
         </View>
         <View>

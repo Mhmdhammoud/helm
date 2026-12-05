@@ -19,13 +19,14 @@ const GRIDS = [{ cols: 4, rows: 3 }, { cols: 5, rows: 3 }, { cols: 6, rows: 4 },
 const uid = () => Math.random().toString(36).slice(2, 8);
 
 /** The Stream Deck: page tabs, a key grid, and a dial strip. Edit mode turns taps into editing. */
-export function DeckScreen({ api, deck, setDeck, state, error, macName, onMacs, onFleet, onOpenApp, refresh }: {
+export function DeckScreen({ api, deck, setDeck, state, error, macName, macIcon = 'desktopcomputer', onMacs, onFleet, onOpenApp, refresh }: {
   api: Client;
   deck: Deck;
   setDeck: (d: Deck) => void;
   state: State | null;
   error: string | null;
   macName: string;
+  macIcon?: string;
   onMacs: () => void;
   /** Opens the all-machines health view; absent with only one machine paired. */
   onFleet?: () => void;
@@ -311,7 +312,7 @@ export function DeckScreen({ api, deck, setDeck, state, error, macName, onMacs, 
         <View style={st.topRight}>
           {!portrait && editTools}
           {onFleet && <Pill symbol="activity" label="All machines" onPress={onFleet} />}
-          <Pill symbol="desktopcomputer" label={macName} dot={error ? C.danger : C.ok} onPress={onMacs} />
+          <Pill symbol={macIcon} label={macName} dot={error ? C.danger : C.ok} onPress={onMacs} />
         </View>
       </View>
       {/* Portrait has no room for the edit tools in the top bar; they get their own row. */}

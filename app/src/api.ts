@@ -61,13 +61,15 @@ export function client(m: Mac) {
 }
 export type Client = ReturnType<typeof client>;
 
+type Store = { macs: Mac[]; current: string | null; fleetView?: 'list' | 'cards' };
+
 /** Paired Macs and which one is active, persisted on the iPad. */
 export function useMacs() {
-  const [store, setStore] = useState<{ macs: Mac[]; current: string | null } | null>(null);
+  const [store, setStore] = useState<Store | null>(null);
   useEffect(() => {
     Native.load().then(s => setStore(s ? JSON.parse(s) : { macs: [], current: null }), () => setStore({ macs: [], current: null }));
   }, []);
-  const update = useCallback((next: { macs: Mac[]; current: string | null }) => {
+  const update = useCallback((next: Store) => {
     setStore(next);
     Native.save(JSON.stringify(next));
   }, []);
@@ -75,7 +77,7 @@ export function useMacs() {
   useEffect(() => {
     const onMoved = (from: Mac, to: Mac) => setStore(s => {
       if (!s) return s;
-      const next = { macs: s.macs.map(m => (m.token === from.token ? to : m)), current: s.current === from.host ? to.host : s.current };
+      const next = { ...s, macs: s.macs.map(m => (m.token === from.token ? { ...to, name: m.name, icon: m.icon } : m)), current: s.current === from.host ? to.host : s.current };
       Native.save(JSON.stringify(next));
       return next;
     });
@@ -87,9 +89,13 @@ export function useMacs() {
     loaded: store !== null,
     macs: store?.macs ?? [],
     current,
-    add: (m: Mac) => update({ macs: [...(store?.macs ?? []).filter(x => x.host !== m.host && !(m.id && x.id === m.id)), m], current: m.host }),
+    fleetView: store?.fleetView ?? 'list',
+    add: (m: Mac) => update({ ...store, macs: [...(store?.macs ?? []).filter(x => x.host !== m.host && !(m.id && x.id === m.id)), m], current: m.host }),
     select: (host: string | null) => store && update({ ...store, current: host }),
-    forget: (host: string) => store && update({ macs: store.macs.filter(m => m.host !== host), current: store.current === host ? null : store.current }),
+    forget: (host: string) => store && update({ ...store, macs: store.macs.filter(m => m.host !== host), current: store.current === host ? null : store.current }),
+    /** Your own name or icon for a machine; it stays on the iPad, the machine itself isn't renamed. */
+    edit: (host: string, patch: { name?: string; icon?: string }) => store && update({ ...store, macs: store.macs.map(m => (m.host === host ? { ...m, ...patch } : m)) }),
+    setFleetView: (fleetView: 'list' | 'cards') => store && update({ ...store, fleetView }),
   };
 }
 

@@ -9,6 +9,7 @@ import { client, useLive, useMacs } from './src/api';
 import { Backdrop } from './src/Backdrop';
 import { DeckScreen } from './src/DeckScreen';
 import { Fleet, warmFleet } from './src/Fleet';
+import { machineIcon } from './src/MachineEdit';
 import { HushPanel } from './src/HushPanel';
 import { Pairing } from './src/Pairing';
 import { Splash } from './src/Splash';
@@ -46,7 +47,7 @@ export default function App() {
   if (!macs.loaded) screen = null;
   else if (showFleet && macs.macs.length) {
     screen = (
-      <Fleet macs={macs.macs} current={macs.current?.host ?? null}
+      <Fleet macs={macs.macs} current={macs.current?.host ?? null} view={macs.fleetView} onView={macs.setFleetView} onEdit={macs.edit}
         onSelect={host => { macs.select(host); setShowFleet(false); setShowMacs(false); }} onClose={() => setShowFleet(false)} />
     );
   } else if (!macs.current || showMacs) {
@@ -56,6 +57,7 @@ export default function App() {
         onPaired={m => { macs.add(m); setShowMacs(false); }}
         onSelect={host => { macs.select(host); setShowMacs(false); }}
         onForget={macs.forget}
+        onEdit={macs.edit}
         onClose={macs.current ? () => setShowMacs(false) : undefined}
       />
     );
@@ -69,7 +71,7 @@ export default function App() {
     screen = (
       <>
         <DeckScreen api={api!} deck={deck} setDeck={setDeck} state={live.state} error={live.error ?? deckError}
-          macName={macs.current.name} onMacs={() => setShowMacs(true)} onOpenApp={setPanel} refresh={live.refresh}
+          macName={macs.current.name} macIcon={machineIcon(macs.current)} onMacs={() => setShowMacs(true)} onOpenApp={setPanel} refresh={live.refresh}
           onFleet={macs.macs.length > 1 ? () => setShowFleet(true) : undefined} />
         {panel === 'hush' && <HushPanel api={api!} state={live.state} error={live.error} refresh={live.refresh} onClose={() => setPanel(null)} />}
       </>

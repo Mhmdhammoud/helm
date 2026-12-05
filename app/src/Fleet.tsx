@@ -1,13 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AppState, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { client } from './api';
-import { macSymbol } from './Pairing';
+import { machineIcon, type MachinePatch, useMachineEdit } from './MachineEdit';
 import { Symbol } from './Symbol';
 import type { Mac, Vitals } from './types';
 import { C } from './theme';
 
 const POLL_MS = 3000;
 type Health = { v: Vitals | null; error: string | null; at: number };
+export type FleetView = 'list' | 'cards';
 
 // Last reading per machine, kept for the life of the app so the screen opens already filled in.
 const cache: Record<string, Health> = {};
@@ -50,47 +51,98 @@ const ago = (ms: number) => {
   const s = Math.round((Date.now() - ms) / 1000);
   return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`;
 };
+const diskUsed = (v?: Vitals | null) => {
+  const d = v?.storage?.[0];
+  return d ? Math.round((100 * (d.total - d.free)) / d.total) : null;
+};
 
-/** Every paired machine on one screen, one row each. Tap a row to open that machine's deck. */
-export function Fleet({ macs, current, onSelect, onClose }: {
+type ItemProps = { mac: Mac; h?: Health; current: boolean; onPress: () => void; onLongPress: () => void };
+
+/** Every paired machine on one screen, as a list or as cards. Tap to open its deck, hold to rename or change its icon. */
+export function Fleet({ macs, current, view, onView, onSelect, onEdit, onClose }: {
   macs: Mac[];
   current: string | null;
+  view: FleetView;
+  onView: (v: FleetView) => void;
   onSelect: (host: string) => void;
+  onEdit: (host: string, patch: MachinePatch) => void;
   onClose: () => void;
 }) {
   const health = useFleet(macs);
+  const edit = useMachineEdit(onEdit);
+  const { width } = useWindowDimensions();
+  const cols = Math.max(1, Math.floor((width - 72 + 16) / (300 + 16)));
+  const cardW = (width - 72 - 16 * (cols - 1)) / cols;
+  const Item = view === 'cards' ? Card : Row;
   return (
     <View style={st.root}>
       <View style={st.top}>
         <Text style={st.title}>All machines</Text>
-        <Pressable onPress={onClose} hitSlop={8} style={({ pressed }) => [st.pill, pressed && st.pressed]}>
-          <Text style={st.pillText}>Done</Text>
-        </Pressable>
+        <View style={st.actions}>
+          <View style={st.segment}>
+            {(['list', 'cards'] as const).map(v => (
+              <Pressable key={v} onPress={() => onView(v)} hitSlop={4} style={[st.segBtn, view === v && st.segOn]} accessibilityLabel={v === 'list' ? 'List' : 'Cards'}>
+                <Symbol name={v === 'list' ? 'list' : 'layout-grid'} size={18} weight="medium" color={view === v ? C.bg : C.secondary} />
+              </Pressable>
+            ))}
+          </View>
+          <Pressable onPress={onClose} hitSlop={8} style={({ pressed }) => [st.pill, pressed && st.pressed]}>
+            <Text style={st.pillText}>Done</Text>
+          </Pressable>
+        </View>
       </View>
-      <ScrollView contentContainerStyle={st.list}>
-        {macs.map(m => <Row key={m.host} mac={m} h={health[m.host]} current={m.host === current} onPress={() => onSelect(m.host)} />)}
+      <ScrollView contentContainerStyle={view === 'cards' ? st.grid : st.list}>
+        {macs.map(m => (
+          <View key={m.host} style={view === 'cards' ? { width: cardW } : undefined}>
+            <Item mac={m} h={health[m.host]} current={m.host === current} onPress={() => onSelect(m.host)} onLongPress={() => edit.open(m)} />
+          </View>
+        ))}
       </ScrollView>
+      {edit.picker}
     </View>
   );
 }
 
-function Row({ mac, h, current, onPress }: { mac: Mac; h?: Health; current: boolean; onPress: () => void }) {
+const Dot = ({ h }: { h?: Health }) => <View style={[st.dot, { backgroundColor: !h ? C.dim : h.error ? C.danger : C.ok }]} />;
+const Down = ({ h }: { h: Health }) => <Text style={st.err} numberOfLines={1}>{h.error}{h.at ? ` · ${ago(h.at)}` : ''}</Text>;
+
+function Row({ mac, h, current, onPress, onLongPress }: ItemProps) {
   const v = h?.v;
-  const disk = v?.storage?.[0];
-  const down = !!h?.error;
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [st.row, current && st.rowCurrent, pressed && st.pressed]}>
-      <View style={[st.dot, { backgroundColor: !h ? C.dim : down ? C.danger : C.ok }]} />
-      <Symbol name={v?.platform === 'linux' ? 'server' : macSymbol(mac.name)} size={20} weight="medium" color={C.secondary} />
+    <Pressable onPress={onPress} onLongPress={onLongPress} delayLongPress={450} style={({ pressed }) => [st.row, current && st.current, pressed && st.pressed]}>
+      <Dot h={h} />
+      <Symbol name={machineIcon(mac, v?.platform)} size={20} weight="medium" color={C.secondary} />
       <View style={st.nameBox}>
         <Text style={st.name} numberOfLines={1}>{mac.name}</Text>
-        {down && <Text style={st.err} numberOfLines={1}>{h!.error}{h!.at ? ` · ${ago(h!.at)}` : ''}</Text>}
+        {h?.error && <Down h={h} />}
       </View>
-      <View style={[st.stats, down && st.stale]}>
+      <View style={[st.stats, h?.error && st.stale]}>
         <Stat label="CPU" value={v?.cpu} unit="%" />
         <Stat label="Memory" value={v?.memory} unit="%" />
-        <Stat label="Disk" value={disk ? Math.round((100 * (disk.total - disk.free)) / disk.total) : null} unit="%" />
+        <Stat label="Disk" value={diskUsed(v)} unit="%" />
         <Stat label="Temp" value={v?.thermal?.cpu} unit="°" hot={80} />
+      </View>
+    </Pressable>
+  );
+}
+
+function Card({ mac, h, current, onPress, onLongPress }: ItemProps) {
+  const v = h?.v;
+  const temp = v?.thermal?.cpu;
+  return (
+    <Pressable onPress={onPress} onLongPress={onLongPress} delayLongPress={450} style={({ pressed }) => [st.card, current && st.current, pressed && st.pressed]}>
+      <View style={st.cardHead}>
+        <Symbol name={machineIcon(mac, v?.platform)} size={30} weight="light" color={C.text} />
+        <Dot h={h} />
+      </View>
+      <View>
+        <Text style={st.name} numberOfLines={1}>{mac.name}</Text>
+        {h?.error ? <Down h={h} /> : <Text style={st.sub}>{temp != null ? `${temp}°` : ' '}</Text>}
+      </View>
+      <View style={[st.bars, h?.error && st.stale]}>
+        <Bar label="CPU" value={v?.cpu} />
+        <Bar label="Memory" value={v?.memory} />
+        <Bar label="Disk" value={diskUsed(v)} />
       </View>
     </Pressable>
   );
@@ -105,26 +157,55 @@ function Stat({ label, value, unit, hot = 90 }: { label: string; value?: number 
   );
 }
 
+function Bar({ label, value }: { label: string; value?: number | null }) {
+  const hot = (value ?? 0) >= 90;
+  return (
+    <View style={st.barBox}>
+      <View style={st.between}>
+        <Text style={st.label}>{label.toUpperCase()}</Text>
+        <Text style={[st.barValue, hot && st.hot]}>{value == null ? '–' : `${value}%`}</Text>
+      </View>
+      <View style={st.track}>
+        <View style={[st.fill, { width: `${Math.min(100, value ?? 0)}%`, backgroundColor: hot ? C.danger : C.silver }]} />
+      </View>
+    </View>
+  );
+}
+
 const glass = { backgroundColor: 'rgba(255,255,255,0.05)', borderWidth: StyleSheet.hairlineWidth, borderColor: C.hairline };
 
 const st = StyleSheet.create({
   root: { flex: 1, paddingHorizontal: 36, paddingTop: 26 },
   top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 22 },
   title: { color: C.text, fontSize: 28, fontWeight: '700' },
+  actions: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  segment: { flexDirection: 'row', height: 40, borderRadius: 20, padding: 3, ...glass },
+  segBtn: { width: 46, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  segOn: { backgroundColor: C.silver },
   pill: { height: 40, paddingHorizontal: 18, borderRadius: 20, justifyContent: 'center', ...glass },
   pillText: { color: C.text, fontSize: 15, fontWeight: '600' },
   pressed: { opacity: 0.6 },
   list: { gap: 10, paddingBottom: 36 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 16, paddingBottom: 36 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 18, paddingHorizontal: 20, paddingVertical: 16, ...glass },
-  rowCurrent: { borderColor: C.silver },
+  card: { borderRadius: 22, padding: 20, gap: 14, ...glass },
+  current: { borderColor: C.silver },
+  cardHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   dot: { width: 9, height: 9, borderRadius: 5 },
   nameBox: { flex: 1, gap: 2 },
   name: { color: C.text, fontSize: 18, fontWeight: '600' },
-  err: { color: C.danger, fontSize: 13 },
+  sub: { color: C.dim, fontSize: 13, marginTop: 2 },
+  err: { color: C.danger, fontSize: 13, marginTop: 2 },
   stats: { flexDirection: 'row' },
   stale: { opacity: 0.35 },
   stat: { width: 84, alignItems: 'flex-end' },
   value: { color: C.text, fontSize: 22, fontWeight: '600', fontVariant: ['tabular-nums'] },
   hot: { color: C.danger },
   label: { color: C.label, fontSize: 11, fontWeight: '600', letterSpacing: 0.6, marginTop: 1 },
+  bars: { gap: 10 },
+  barBox: { gap: 5 },
+  between: { flexDirection: 'row', justifyContent: 'space-between' },
+  barValue: { color: C.text, fontSize: 14, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  track: { height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.1)', overflow: 'hidden' },
+  fill: { height: '100%', borderRadius: 2 },
 });
