@@ -116,7 +116,22 @@ export function WidgetFace({ k, state, api, width, height, unit }: { k: Key; sta
             <Text style={[st.label, { fontSize: small * 0.85 }]}>CHIP</Text>
           </View>
           <View style={{ flex: tall ? 0 : 1, gap: pad * 0.5 }}>
-            {t.fans.length ? t.fans.map((f, i) => (
+            {t.fans.length > 2 ? (
+              // Many fans (a desktop board): one line of totals and a small bar per fan, instead of a row each.
+              <View style={{ gap: pad * 0.6 }}>
+                <View style={[st.between, { gap: pad * 0.5 }]}>
+                  <Text style={[st.label, { fontSize: small * 0.85 }]} numberOfLines={1}>{t.fans.length} FANS</Text>
+                  <Text style={[st.text, { fontSize: small }]}>{Math.round(t.fans.reduce((a, f) => a + f.rpm, 0) / t.fans.length)} rpm avg</Text>
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: pad * 0.4, height: unit * 0.28 }}>
+                  {t.fans.map((f, i) => (
+                    <View key={i} style={[st.track, { flex: 1, height: '100%', justifyContent: 'flex-end' }]}>
+                      <View style={[st.bar, { width: '100%', height: `${Math.min(100, Math.max(4, (100 * (f.rpm - f.min)) / Math.max(1, f.max - f.min)))}%`, backgroundColor: C.silver }]} />
+                    </View>
+                  ))}
+                </View>
+              </View>
+            ) : t.fans.length ? t.fans.map((f, i) => (
               <View key={i} style={{ gap: 4 }}>
                 <View style={[st.between, { gap: pad * 0.5 }]}>
                   <Text style={[st.label, { fontSize: small * 0.85, flexShrink: 1 }]} numberOfLines={1}>{t.fans.length > 1 ? `FAN ${i + 1}` : 'FAN'}{t.mode && t.mode !== 'auto' ? ` · ${t.mode.toUpperCase()}` : ''}</Text>
