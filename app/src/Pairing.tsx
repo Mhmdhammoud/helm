@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Image, useWindowDimensions, ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Image, useWindowDimensions, ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -17,7 +17,7 @@ import { Symbol } from './Symbol';
 import type { Mac } from './types';
 import { C, SPRING } from './theme';
 
-type Found = { name: string; host: string; port: number; id?: string };
+type Found = { name: string; host: string; port: number; id?: string; platform?: string };
 
 /** Best guess at which Mac this is, from its name. */
 export function macSymbol(name: string): string {
@@ -193,13 +193,31 @@ function MacCard({ name, icon, detail, online, cta, busy, onPress, onLongPress }
 }
 
 
-/** Six digit boxes driven by one hidden field. Shakes on a wrong code, lights up on success. */
+/** The pairing keypad: our own, so it's big, always there, and never covers the code. */
+function Keypad({ disabled, onKey }: { disabled: boolean; onKey: (k: string) => void }) {
+  const rows = [['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9'], ['', '0', 'del']];
+  return (
+    <View style={st.pad}>
+      {rows.map((r, i) => (
+        <View key={i} style={st.padRow}>
+          {r.map((k, j) => k === '' ? <View key={j} style={st.padKey} /> : (
+            <Pressable key={j} disabled={disabled} onPress={() => onKey(k)} accessibilityLabel={k === 'del' ? 'Delete' : k}
+              style={({ pressed }) => [st.padKey, k !== 'del' && st.padDigit, pressed && st.padPressed, disabled && st.padDisabled]}>
+              {k === 'del' ? <Symbol name="delete" size={26} weight="light" color={C.secondary} /> : <Text style={st.padText}>{k}</Text>}
+            </Pressable>
+          ))}
+        </View>
+      ))}
+    </View>
+  );
+}
+
+/** Six digit boxes fed by the keypad. Shakes on a wrong code, lights up on success. */
 function CodeEntry({ mac, onPaired, onCancel }: { mac: Found; onPaired: (m: Mac) => void; onCancel: () => void }) {
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const input = useRef<TextInput>(null);
   const shake = useSharedValue(0);
   const caret = useSharedValue(1);
   const enter = useSharedValue(0);
@@ -242,10 +260,11 @@ function CodeEntry({ mac, onPaired, onCancel }: { mac: Found; onPaired: (m: Mac)
       <Animated.View style={[st.panel, panel]}>
         <Symbol name={done ? 'checkmark.circle.fill' : macSymbol(mac.name)} size={56} weight="light" color={done ? C.ok : C.text} bounce={done ? 1 : 0} />
         <Text style={st.codeTitle}>{done ? `Paired with ${mac.name}` : `Pair with ${mac.name}`}</Text>
-        <Text style={st.codeSub}>{done ? 'Opening your deck…' : 'Enter the six-digit code shown on the Mac.'}</Text>
+        <Text style={st.codeSub}>
+          {done ? 'Opening your deck…' : mac.platform === 'linux' ? `Run helm-bridge pair on ${mac.name} to see the code.` : `Enter the six-digit code shown on ${mac.name}.`}
+        </Text>
 
-        <Pressable onPress={() => input.current?.focus()} accessible={false}>
-          <Animated.View style={[st.boxes, row]}>
+        <Animated.View style={[st.boxes, row]} accessibilityLabel={`Pairing code, ${code.length} of 6 digits`}>
             {Array.from({ length: 6 }, (_, i) => {
               const isActive = !done && !busy && i === active && code.length < 6;
               return (
@@ -258,27 +277,15 @@ function CodeEntry({ mac, onPaired, onCancel }: { mac: Found; onPaired: (m: Mac)
                 </View>
               );
             })}
-          </Animated.View>
-          <TextInput
-            ref={input}
-            style={st.hidden}
-            accessibilityLabel="Pairing code"
-            accessibilityHint="The six digits shown on the Mac"
-            value={code}
-            onChangeText={t => {
-              const c = t.replace(/\D/g, '').slice(0, 6);
-              setCode(c);
-              if (c.length === 6) finish(c);
-            }}
-            editable={!busy && !done}
-            keyboardType="number-pad"
-            textContentType="oneTimeCode"
-            keyboardAppearance="dark"
-            caretHidden
-            autoFocus
-            maxLength={6}
-          />
-        </Pressable>
+        </Animated.View>
+
+        <Keypad disabled={busy || done} onKey={k => {
+          if (k === 'del') return setCode(c => c.slice(0, -1));
+          if (code.length >= 6) return;
+          const c = code + k;
+          setCode(c);
+          if (c.length === 6) finish(c);
+        }} />
 
         <View style={st.status}>
           {busy ? <ActivityIndicator color={C.silver} /> : error ? <Text style={st.error}>{error}</Text> : null}
@@ -349,7 +356,14 @@ const st = StyleSheet.create({
   caret: { width: 2, height: 48, borderRadius: 1, backgroundColor: C.silver },
   // Laid over the boxes (invisible) so taps and VoiceOver land on a real text field.
   hidden: { ...StyleSheet.absoluteFillObject, color: 'transparent', opacity: 0.02 },
-  status: { height: 44, justifyContent: 'center', marginTop: 12 },
+  status: { height: 44, justifyContent: 'center', marginTop: 4 },
+  pad: { gap: 12, marginTop: 28 },
+  padRow: { flexDirection: 'row', gap: 20 },
+  padKey: { width: 78, height: 78, borderRadius: 39, alignItems: 'center', justifyContent: 'center' },
+  padDigit: { backgroundColor: 'rgba(255,255,255,0.07)', borderWidth: StyleSheet.hairlineWidth, borderColor: C.hairline },
+  padPressed: { backgroundColor: 'rgba(255,255,255,0.22)' },
+  padDisabled: { opacity: 0.4 },
+  padText: { color: C.text, fontSize: 32, fontWeight: '300', fontVariant: ['tabular-nums'] },
   cancel: { marginTop: 24, paddingVertical: 8, paddingHorizontal: 18 },
   cancelText: { color: C.silver, fontSize: 17 },
 });

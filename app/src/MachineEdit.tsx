@@ -24,7 +24,7 @@ export function useMachineEdit(onEdit: (host: string, patch: MachinePatch) => vo
   ]);
   const pick = (icon?: string) => { if (picking) onEdit(picking.host, { icon }); setPicking(null); };
   const picker = (
-    <Modal visible={!!picking} transparent animationType="fade" onRequestClose={() => setPicking(null)}>
+    <Modal visible={!!picking} transparent animationType="fade" supportedOrientations={['landscape', 'portrait']} onRequestClose={() => setPicking(null)}>
       <Pressable style={st.scrim} onPress={() => setPicking(null)}>
         <Pressable style={st.sheet}>
           <Text style={st.title}>Icon for {picking?.name}</Text>
