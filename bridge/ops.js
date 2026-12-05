@@ -2,7 +2,7 @@
 // T3 Code threads, GPU, sending text, and an hour of CPU/memory history. Same `exec(cmd, args, timeout)`
 // as everything else, so tests can fake it.
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import { BadRequest } from './deck.js';
@@ -65,6 +65,37 @@ const POWER = {
   },
 };
 
+/** `ps -A -o pid=,ppid=,user=,pcpu=,pmem=,rss=,etime=,comm=` and `ps -A -o pid=,args=`, joined by pid. */
+export function parsePs(stats, args = '') {
+  const cmd = new Map(args.split('\n').flatMap(l => {
+    const m = l.match(/^\s*(\d+)\s(.*)$/);
+    return m ? [[Number(m[1]), m[2].trim().slice(0, 300)]] : [];
+  }));
+  return stats.split('\n').flatMap(l => {
+    const m = l.match(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+([\d.]+)\s+([\d.]+)\s+(\d+)\s+(\S+)\s+(.*)$/);
+    if (!m) return [];
+    const pid = Number(m[1]);
+    return [{
+      pid, ppid: Number(m[2]), user: m[3], cpu: Number(m[4]), mem: Number(m[5]), rss: Number(m[6]) * 1024, time: m[7],
+      name: m[8].trim().split('/').pop(), command: cmd.get(pid) ?? m[8].trim(),
+    }];
+  });
+}
+
+/** CPU ticks (user + system) per pid from /proc, for a real "right now" CPU% on Linux (ps there gives a lifetime average). */
+function procTicks() {
+  const ticks = new Map();
+  for (const d of readdirSync('/proc')) {
+    if (!/^\d+$/.test(d)) continue;
+    try {
+      const f = readFileSync(`/proc/${d}/stat`, 'utf8');
+      const rest = f.slice(f.lastIndexOf(')') + 2).split(' ');
+      ticks.set(Number(d), Number(rest[11]) + Number(rest[12]));
+    } catch { /* gone already */ }
+  }
+  return ticks;
+}
+
 export function makeOps({ exec, runner, platform = process.platform, home = homedir(), now = Date.now, sampleLoad }) {
   const mac = platform === 'darwin';
   const shell = mac ? '/bin/zsh' : process.env.SHELL || '/bin/sh';
@@ -96,6 +127,8 @@ export function makeOps({ exec, runner, platform = process.platform, home = home
   }
 
   let hasGpu; // undefined until checked; nvidia-smi only
+  let lastTicks = null; // Linux: { at, ticks } from the previous process list
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
   return {
     history: () => history,
 
@@ -155,6 +188,42 @@ export function makeOps({ exec, runner, platform = process.platform, home = home
         return { available: true, threads: t3Threads(db, new Date(now() - 86_400_000).toISOString()) };
       } finally {
         db.close();
+      }
+    },
+
+    /** Every process with its CPU (100 = one core), memory, owner and command, like top. */
+    async processes() {
+      const user = mac ? 'user=' : 'user:32=';
+      const [stats, args] = await Promise.all([
+        exec('ps', ['-A', '-o', `pid=,ppid=,${user},pcpu=,pmem=,rss=,etime=,comm=`], 10_000),
+        exec('ps', ['-A', '-o', 'pid=,args='], 10_000).catch(() => ''),
+      ]);
+      const list = parsePs(stats, args);
+      if (!mac && existsSync('/proc/self/stat')) {
+        // CPU since the last look (the iPad polls every few seconds), or over half a second for a first look.
+        if (!lastTicks || now() - lastTicks.at > 10_000) { lastTicks = { at: now(), ticks: procTicks() }; await sleep(500); }
+        const ticks = procTicks();
+        const secs = Math.max(0.1, (now() - lastTicks.at) / 1000);
+        for (const p of list) {
+          const before = lastTicks.ticks.get(p.pid);
+          const t = ticks.get(p.pid);
+          if (before != null && t != null) p.cpu = Math.round(((t - before) / 100 / secs) * 1000) / 10; // CLK_TCK is 100
+        }
+        lastTicks = { at: now(), ticks };
+      }
+      return { self: process.pid, user: process.env.USER ?? null, processes: list };
+    },
+
+    /** Ends a process: `TERM` asks it to quit, `KILL` stops it outright. Only what this account may signal. */
+    kill({ pid, signal = 'TERM' }) {
+      if (!Number.isInteger(pid) || pid <= 1) throw new BadRequest('bad pid');
+      if (pid === process.pid) throw new BadRequest('that is the Helm bridge itself');
+      if (!['TERM', 'KILL'].includes(signal)) throw new BadRequest('signal is TERM or KILL');
+      try {
+        process.kill(pid, `SIG${signal}`);
+        return { ok: true, code: 0, output: signal === 'KILL' ? 'Killed.' : 'Asked to quit.' };
+      } catch (e) {
+        return { ok: false, code: 1, output: e.code === 'EPERM' ? 'Not allowed: it belongs to another user (root?).' : e.code === 'ESRCH' ? 'It has already exited.' : e.message };
       }
     },
 

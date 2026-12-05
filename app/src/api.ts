@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, NativeModules } from 'react-native';
-import type { Action, AgentThread, Deck, DockerInfo, LoadPoint, Mac, Output, RecentFile, RunningApp, State, Vitals } from './types';
+import type { Action, AgentThread, Deck, DockerInfo, LoadPoint, Mac, Output, Proc, RecentFile, RunningApp, State, Vitals } from './types';
 
 const Native = NativeModules.HelmNative as {
   browse(timeoutMs: number): Promise<{ name: string; host: string; port: number }[]>;
@@ -71,6 +71,8 @@ export function client(m: Mac) {
     send: (text: string, open = false): Promise<Output> => request(m, 'POST', '/send', { text, open }),
     clipboard: (): Promise<Output> => request(m, 'GET', '/clipboard'),
     files: (): Promise<RecentFile[]> => request(m, 'GET', '/files'),
+    processes: (): Promise<{ self: number; user: string | null; processes: Proc[] }> => request(m, 'GET', '/processes', undefined, 15000),
+    kill: (pid: number, signal: 'TERM' | 'KILL'): Promise<Output> => request(m, 'POST', '/kill', { pid, signal }),
     /** Saves a file from the machine on the iPad; resolves its file:// URL. */
     download: (path: string): Promise<string> => Native.download(`${base(m)}/file?path=${encodeURIComponent(path)}`, m.token ?? ''),
   };

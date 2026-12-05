@@ -308,6 +308,8 @@ export function serve({
     'POST /send': async req => ops.send(await readBody(req)),
     'GET /clipboard': () => ops.clipboard(),
     'GET /files': () => ops.recentFiles(),
+    'GET /processes': () => ops.processes(),
+    'POST /kill': async req => ops.kill(await readBody(req)),
     'GET /apps': () => listApps(),
     'GET /shortcuts': async () => (mac ? (await exec('shortcuts', ['list'])).split('\n').filter(Boolean) : []),
     'GET /running': () => features.running(),

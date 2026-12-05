@@ -761,3 +761,20 @@ test('files: recent files from Downloads and Desktop, downloads only from inside
   assert.throws(() => ops.file('~/Desktop'), /not a file/);
   assert.throws(() => ops.file('~/nope'), /no such file/);
 });
+
+test('processes: ps lines with spaces in names, and kill refuses bad or protected pids', async () => {
+  const { makeOps, parsePs } = await import('./ops.js');
+  const ps = parsePs(
+    '  412     1 mhmdh   12.5  1.2  20480 01:02:03 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome\n  9 1 root 0.0 0.0 100 5-01:00:00 kthreadd\njunk',
+    '  412 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --flag\n',
+  );
+  assert.deepEqual(ps[0], { pid: 412, ppid: 1, user: 'mhmdh', cpu: 12.5, mem: 1.2, rss: 20480 * 1024, time: '01:02:03', name: 'Google Chrome', command: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --flag' });
+  assert.equal(ps[1].command, 'kthreadd');
+  assert.equal(ps.length, 2);
+  const ops = makeOps({ exec: async () => '', runner: {}, platform: 'darwin' });
+  assert.throws(() => ops.kill({ pid: 1 }), /bad pid/);
+  assert.throws(() => ops.kill({ pid: '12' }), /bad pid/);
+  assert.throws(() => ops.kill({ pid: process.pid }), /bridge itself/);
+  assert.throws(() => ops.kill({ pid: 99999, signal: 'HUP' }), /TERM or KILL/);
+  assert.equal((await ops.kill({ pid: 2 ** 22 + 7 })).output, 'It has already exited.');
+});

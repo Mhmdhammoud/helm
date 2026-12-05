@@ -5,6 +5,7 @@ import { client, copyText } from './api';
 import { dialog, DialogHost } from './Dialog';
 import { ago, Bar, diskUsed, GIB, heat, size, totals, useHealth } from './Fleet';
 import { machineIcon } from './MachineEdit';
+import { Processes } from './Processes';
 import { Symbol } from './Symbol';
 import type { AgentThread, DockerInfo, LoadPoint, Mac, Output, RecentFile } from './types';
 import { C } from './theme';
@@ -23,6 +24,7 @@ export function Machine({ mac, onBack, onDeck }: { mac: Mac; onBack: () => void;
   const [output, setOutput] = useState<{ title: string; out: Output | null } | null>(null);
   const [files, setFiles] = useState<RecentFile[] | null>(null);
   const [fetching, setFetching] = useState<string | null>(null);
+  const [procs, setProcs] = useState(false);
 
   const refresh = useCallback(() => {
     api.history().then(setHistory, () => {});
@@ -90,7 +92,10 @@ export function Machine({ mac, onBack, onDeck }: { mac: Mac; onBack: () => void;
           <Symbol name="chevron-left" size={22} weight="medium" color={C.secondary} />
           <Text style={st.backText}>All machines</Text>
         </Pressable>
-        <Pill label="Open deck" symbol="layout-grid" onPress={onDeck} />
+        <View style={st.topRight}>
+          <Pill label="Processes" symbol="activity" onPress={() => setProcs(true)} />
+          <Pill label="Open deck" symbol="layout-grid" onPress={onDeck} />
+        </View>
       </View>
 
       <ScrollView contentContainerStyle={st.body}>
@@ -194,6 +199,7 @@ export function Machine({ mac, onBack, onDeck }: { mac: Mac; onBack: () => void;
       </ScrollView>
 
       <OutputSheet output={output} onClose={() => setOutput(null)} />
+      <Processes mac={mac} visible={procs} onClose={() => setProcs(false)} />
     </View>
   );
 }
@@ -404,6 +410,7 @@ const st = StyleSheet.create({
   mini: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.06)' },
   chip: { paddingHorizontal: 10, height: 26, borderRadius: 13, justifyContent: 'center', minWidth: 92, alignItems: 'center' },
   chipText: { color: C.text, fontSize: 12, fontWeight: '700' },
+  topRight: { flexDirection: 'row', gap: 10 },
   pill: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 40, paddingHorizontal: 18, borderRadius: 20, ...glass },
   pillText: { color: C.text, fontSize: 15, fontWeight: '600' },
   copy: { marginLeft: 'auto' },
