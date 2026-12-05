@@ -175,6 +175,10 @@ export function RunAll({ macs, visible, onClose, recents, onRan }: {
   const [only, setOnly] = useState<string | null>(null); // one machine's host, or null for all
   const [copied, setCopied] = useState<string | null>(null);
   const targets = macs.filter(m => !only || m.host === only);
+  const pickTarget = async () => {
+    const i = await dialog.menu({ title: 'Run on', options: [{ label: 'All machines' }, ...macs.map(m => ({ label: m.name }))] });
+    if (i != null) setOnly(i === 0 ? null : macs[i - 1].host);
+  };
   const run = async (cmd: string) => {
     const title = targets.length === 1 ? `Run on ${targets[0].name}?` : `Run on all ${targets.length} machines?`;
     if (!(await dialog.confirm({ title, detail: cmd, action: targets.length === 1 ? 'Run' : 'Run everywhere', destructive: true,
@@ -194,17 +198,18 @@ export function RunAll({ macs, visible, onClose, recents, onRan }: {
       <View style={st.scrim}>
         <View style={[st.sheet, st.sheetTall]}>
           <View style={st.sheetHead}>
-            <Text style={st.sheetTitle}>Run a command</Text>
+            <Text style={st.sheetTitle}>Run on</Text>
+            <Pill label={only ? macs.find(m => m.host === only)?.name ?? 'All machines' : 'All machines'} symbol="chevron-down" onPress={pickTarget} />
+            <View style={st.grow} />
             <Pill label="Done" onPress={() => { setResults({}); onClose(); }} />
           </View>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.suggest} style={st.suggestRow}>
-            <Pill label="All machines" symbol="layers" on={!only} onPress={() => setOnly(null)} />
-            {macs.map(m => <Pill key={m.host} label={m.name} symbol={machineIcon(m)} on={only === m.host} onPress={() => setOnly(m.host)} />)}
-          </ScrollView>
           <Prompt placeholder="e.g. helm-bridge update, uptime, docker ps" action="Run" symbol="play" onSubmit={run} />
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.suggest} style={st.suggestRow}>
-            {recents.map(c => <Pill key={`r${c}`} label={c} symbol="history" onPress={() => run(c)} />)}
-            {COMMON.filter(c => !recents.includes(c)).map(c => <Pill key={c} label={c} onPress={() => run(c)} />)}
+            {[...recents, ...COMMON.filter(c => !recents.includes(c))].map(c => (
+              <Pressable key={c} onPress={() => run(c)} style={({ pressed }) => [st.sugg, pressed && st.pressed]}>
+                <Text style={st.suggText}>{c}</Text>
+              </Pressable>
+            ))}
           </ScrollView>
           <ScrollView contentContainerStyle={st.results}>
             {macs.filter(m => m.host in results).map(m => {
@@ -315,10 +320,10 @@ const Mini = ({ symbol, label, onPress }: { symbol: string; label: string; onPre
     <Symbol name={symbol} size={18} weight="medium" color={C.secondary} />
   </Pressable>
 );
-const Pill = ({ label, symbol, on, onPress }: { label: string; symbol?: string; on?: boolean; onPress: () => void }) => (
-  <Pressable onPress={onPress} hitSlop={8} style={({ pressed }) => [st.pill, on && st.pillOn, pressed && st.pressed]}>
-    {symbol && <Symbol name={symbol} size={16} weight="medium" color={on ? C.bg : C.secondary} />}
-    <Text style={[st.pillText, on && st.pillTextOn]}>{label}</Text>
+const Pill = ({ label, symbol, onPress }: { label: string; symbol?: string; onPress: () => void }) => (
+  <Pressable onPress={onPress} hitSlop={8} style={({ pressed }) => [st.pill, pressed && st.pressed]}>
+    {symbol && <Symbol name={symbol} size={16} weight="medium" color={C.secondary} />}
+    <Text style={st.pillText}>{label}</Text>
   </Pressable>
 );
 
@@ -356,8 +361,6 @@ const st = StyleSheet.create({
   chipText: { color: C.text, fontSize: 12, fontWeight: '700' },
   pill: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 40, paddingHorizontal: 18, borderRadius: 20, ...glass },
   pillText: { color: C.text, fontSize: 15, fontWeight: '600' },
-  pillOn: { backgroundColor: C.silver },
-  pillTextOn: { color: C.bg },
   copy: { marginLeft: 'auto' },
   scrim: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', alignItems: 'center', justifyContent: 'center', padding: 40 },
   sheet: { width: '100%', maxWidth: 760, maxHeight: '85%', borderRadius: 24, padding: 22, gap: 14, backgroundColor: C.raised, borderWidth: StyleSheet.hairlineWidth, borderColor: C.hairline },
@@ -367,8 +370,11 @@ const st = StyleSheet.create({
   spin: { margin: 30 },
   outBox: { flexGrow: 0 },
   results: { gap: 12, paddingBottom: 12 },
-  suggestRow: { flexGrow: 0 },
+  suggestRow: { flexGrow: 0, flexShrink: 0 },
   suggest: { gap: 8 },
+  sugg: { height: 32, paddingHorizontal: 12, borderRadius: 10, justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.06)' },
+  suggText: { color: C.secondary, fontSize: 13, fontFamily: 'Menlo' },
+  grow: { flex: 1 },
   result: { borderRadius: 14, padding: 14, gap: 8, backgroundColor: 'rgba(0,0,0,0.3)' },
   resultHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   code: { fontSize: 13, fontWeight: '700', marginBottom: 6 },
