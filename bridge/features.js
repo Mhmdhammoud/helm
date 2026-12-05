@@ -252,6 +252,8 @@ export function makeFeatures({ exec = realExec, supportDir, deckFile, now = Date
       if (!cache || now() - cache.at >= TTL || cache.key !== key) cache = { at: now(), key, promise: sample(want, place) };
       return cache.promise;
     },
+    /** CPU and memory only: the cheap sample behind the hour of history. */
+    load: () => sample(new Set(['cpu', 'memory'])),
     /** Every health stat, whatever the deck shows (GET /vitals, for the iPad's all-machines view). */
     async vitals() {
       const v = await sample(new Set(['cpu', 'memory', 'macbattery', 'storage', 'thermal']));

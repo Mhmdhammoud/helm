@@ -689,3 +689,50 @@ test('starter deck: valid on both platforms; Linux gets no keys that only work o
   assert.ok(types.every(t => !t || ['page', 'back', 'open', 'script'].includes(t)), types.join());
   assert.deepEqual(linux.dials, []);
 });
+
+test('ops: shell output even on failure, docker parsing and actions, power, T3 threads', async () => {
+  const { makeOps, parseDocker, t3Threads } = await import('./ops.js');
+  const calls = [];
+  const exec = async (cmd, args) => {
+    calls.push([cmd, ...args]);
+    if (args.at(-1) === 'false') throw Object.assign(new Error('exit 1'), { code: 1, stderr: 'nope' });
+    return 'hi';
+  };
+  const ops = makeOps({ exec, runner: { run: async () => 'locked' }, platform: 'linux' });
+  assert.deepEqual(await ops.shell('echo hi'), { ok: true, code: 0, output: 'hi' });
+  assert.deepEqual(await ops.shell('false'), { ok: false, code: 1, output: 'nope' });
+  assert.throws(() => ops.shell(''), /required/);
+
+  const ps = [
+    JSON.stringify({ ID: 'aaa111', Names: 'db', Image: 'postgres', State: 'exited', Status: 'Exited (0)' }),
+    JSON.stringify({ ID: 'bbb222', Names: 'web', Image: 'nginx', State: 'running', Status: 'Up 2 hours' }),
+  ].join('\n');
+  const stats = JSON.stringify({ ID: 'bbb222', CPUPerc: '1.5%', MemUsage: '20MiB / 1GiB' });
+  assert.deepEqual(parseDocker(ps, stats).map(c => [c.name, c.state, c.cpu, c.memory]), [['web', 'running', 1.5, '20MiB'], ['db', 'exited', null, null]]);
+  assert.throws(() => ops.dockerAction({ id: 'x; rm -rf /', action: 'stop' }), /bad container id/);
+  assert.throws(() => ops.dockerAction({ id: 'web', action: 'rm' }), /unknown docker action/);
+  await ops.dockerAction({ id: 'web', action: 'restart' });
+  assert.deepEqual(calls.at(-1), ['docker', 'restart', 'web']);
+
+  await ops.power('sleep');
+  assert.deepEqual(calls.at(-1), ['systemctl', 'suspend']);
+  assert.throws(() => ops.power('format'), /unknown power action/);
+  const macOps = makeOps({ exec, runner: { run: async a => a.what }, platform: 'darwin' });
+  assert.deepEqual(await macOps.power('lock'), { ok: true, code: 0, output: 'lock' });
+
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, project_id TEXT, title TEXT, default_provider TEXT, updated_at TEXT, deleted_at TEXT, archived_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, ordinal INT, status TEXT, requested_at TEXT, completed_at TEXT);
+    CREATE TABLE projection_projects (project_id TEXT, title TEXT);
+    INSERT INTO projection_projects VALUES ('p', 'helm');
+    INSERT INTO orchestration_v2_projection_threads VALUES
+      ('1', 'p', 'Fleet view', 'claudeAgent', '2026-11-01', NULL, NULL, '{}'),
+      ('2', 'p', 'Old', 'codex', '2026-11-01', NULL, NULL, '{}'),
+      ('3', 'p', 'Yesterday', 'codex', '2026-12-05T10:00', NULL, NULL, '{}'),
+      ('4', 'p', 'A subagent', 'codex', '2026-12-05T10:00', NULL, NULL, '{"lineage":{"relationshipToParent":"subagent"}}');
+    INSERT INTO orchestration_v2_projection_runs VALUES
+      ('1', 1, 'completed', '2026-11-01', '2026-11-01'), ('1', 2, 'running', '2026-12-06', NULL),
+      ('2', 1, 'completed', '2026-11-01', '2026-11-01'), ('3', 1, 'failed', '2026-12-05T09:00', '2026-12-05T10:00'), ('4', 1, 'running', '2026-12-05', NULL);`);
+  assert.deepEqual(t3Threads(db, '2026-12-05T00:00').map(t => [t.title, t.state, t.project]), [['Fleet view', 'working', 'helm'], ['Yesterday', 'error', 'helm']]);
+});

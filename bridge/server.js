@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { appIcon, installFans, listApps, makeRunner, realExec, swiftHelper } from './actions.js';
 import { BadRequest, loadDeck, saveDeck, validateDeck } from './deck.js';
 import { makeFeatures } from './features.js';
+import { makeOps } from './ops.js';
 import { systemdUnit } from './linux.js';
 
 const LINUX = process.platform === 'linux';
@@ -104,7 +105,7 @@ function watchVolume(onChange) {
 export function serve({
   port = PORT, exec = realExec, hushState = HUSH_STATE, supportDir = SUPPORT, name = 'Mac',
   pollMs = 1000, heartbeatMs = 5000, runWaitMs = 250, watch = true, now = Date.now, notifier = process.env.HELM_NOTIFIER, fetch = globalThis.fetch,
-  platform = process.platform, host = '0.0.0.0', dialog = platform === 'darwin',
+  platform = process.platform, host = '0.0.0.0', dialog = platform === 'darwin', home = homedir(), history = exec === realExec,
 } = {}) {
   const mac = platform === 'darwin';
   const deckFile = join(supportDir, 'deck.json');
@@ -112,6 +113,7 @@ export function serve({
   const id = bridgeId(supportDir);
   const runner = makeRunner({ exec, supportDir, platform });
   const features = makeFeatures({ exec, supportDir, deckFile, fetch, platform });
+  const ops = makeOps({ exec, runner, platform, home, now, sampleLoad: history ? features.load : null });
   const authed = h => /^Bearer .+/.test(h ?? '') && !!loadTokens(tokensFile)[sha(h.slice(7))];
 
   // One pairing code at a time, valid 2 minutes, burned after 5 wrong guesses. Across codes: a new code at
@@ -292,7 +294,18 @@ export function serve({
       const [mac, hp, extra] = await Promise.all([runner.macState().catch(e => ({ error: e.message })), headphones(), features.state()]);
       return { mac, headphones: hp, toggles: runner.toggles, ...extra };
     },
-    'GET /vitals': async () => ({ name, ...(await features.vitals()) }),
+    'GET /vitals': async () => {
+      const [v, gpu] = await Promise.all([features.vitals(), ops.gpu()]);
+      return { name, ...v, gpu };
+    },
+    // The machine screen: history, shell with output, Docker, power, T3 threads, sending text.
+    'GET /history': () => ops.history(),
+    'POST /shell': async req => ops.shell((await readBody(req)).command),
+    'GET /docker': () => ops.docker(),
+    'POST /docker': async req => ops.dockerAction(await readBody(req)),
+    'POST /power': async req => ops.power((await readBody(req)).action),
+    'GET /agents': () => ops.agents(),
+    'POST /send': async req => ops.send(await readBody(req)),
     'GET /apps': () => listApps(),
     'GET /shortcuts': async () => (mac ? (await exec('shortcuts', ['list'])).split('\n').filter(Boolean) : []),
     'GET /running': () => features.running(),
