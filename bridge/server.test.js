@@ -603,9 +603,9 @@ test('linux stat parsers: memory, mounts, battery, thermals', async () => {
   const t = await linuxThermal(sysTree({
     'hwmon0/name': 'nvme', 'hwmon0/temp1_input': '80000',
     'hwmon1/name': 'coretemp', 'hwmon1/temp1_input': '52000', 'hwmon1/temp1_label': 'Package id 0', 'hwmon1/temp2_input': '61000', 'hwmon1/temp2_label': 'Core 0',
-    'hwmon2/name': 'nct6775', 'hwmon2/fan1_input': '1200',
+    'hwmon2/name': 'nct6798', 'hwmon2/fan1_input': '1200', 'hwmon2/fan2_input': '0', 'hwmon2/fan3_input': '850', // fan2: empty header
   }));
-  assert.deepEqual(t, { cpu: 52, fans: [{ rpm: 1200, min: 0, max: 5000 }], mode: 'auto' });
+  assert.deepEqual(t, { cpu: 52, fans: [{ rpm: 1200, min: 0, max: 5000 }, { rpm: 850, min: 0, max: 5000 }], mode: 'auto' });
   assert.equal(await linuxThermal(sysTree({ 'hwmon0/name': 'nvme', 'hwmon0/temp1_input': '40000' })), null, 'a disk sensor is not the chip');
 });
 

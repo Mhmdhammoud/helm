@@ -126,7 +126,7 @@ export function WidgetFace({ k, state, api, width, height, unit }: { k: Key; sta
                   <View style={[st.bar, { width: `${Math.min(100, Math.max(2, (100 * (f.rpm - f.min)) / Math.max(1, f.max - f.min)))}%`, backgroundColor: C.silver }]} />
                 </View>
               </View>
-            )) : <Text style={[st.dim, { fontSize: small }]}>No fan</Text>}
+            )) : <Text style={[st.dim, { fontSize: small }]}>No fan readings</Text>}
           </View>
         </View>
       );

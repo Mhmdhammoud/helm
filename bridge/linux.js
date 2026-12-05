@@ -77,6 +77,8 @@ export async function linuxThermal(dir = '/sys/class/hwmon') {
   for (const c of chips) {
     for (const f of (await readdir(c.path).catch(() => [])).filter(f => /^fan\d+_input$/.test(f))) {
       const rpm = Number(await read(join(c.path, f)));
+      // ponytail: a header with nothing plugged in reads 0, and so does a fan stopped in zero-RPM mode; both hidden.
+      if (!(rpm > 0)) continue;
       const lim = async k => Number((await read(join(c.path, f.replace('_input', k)))) ?? NaN);
       const min = await lim('_min'), max = await lim('_max');
       // ponytail: without a reported max the bar is scaled to 5000 rpm, a typical desktop fan's top speed.
