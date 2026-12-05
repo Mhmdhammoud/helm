@@ -1,13 +1,14 @@
 // Drives the bridge over HTTP with a recording `exec`, so nothing runs on the Mac.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import test from 'node:test';
 import { FAN_BIN, appIcon, dimmable, fanMode, hotkeyScript, makeRunner, parseHush } from './actions.js';
 import { cpuLoad, macBattery, memoryUsed } from './features.js';
+import { dataMounts, linuxBattery, linuxThermal, meminfoUsed } from './linux.js';
 import { defaultDeck, saveDeck, validateDeck } from './deck.js';
 import { makeOsa } from './runner.js';
 import { serve } from './server.js';
@@ -45,7 +46,7 @@ async function start(t, opts = {}) {
   const h = harness();
   // Each clock read moves 6s on, so back-to-back pairing starts in a test aren't throttled.
   let clock = Date.now();
-  const server = await serve({ port: 0, exec: h.exec, hushState: [h.hushState], supportDir: h.dir, name: 'Mac mini', watch: false, now: () => (clock += 6000), notifier: '', ...opts });
+  const server = await serve({ port: 0, platform: 'darwin', exec: h.exec, hushState: [h.hushState], supportDir: h.dir, name: 'Mac mini', watch: false, dialog: false, now: () => (clock += 6000), notifier: '', ...opts });
   t.after(() => server.close());
   const base = `http://127.0.0.1:${server.address().port}`;
   let token = '';
@@ -104,9 +105,10 @@ test('with no place on the key, weather follows the city last opened in the Weat
   assert.match(urls[0], /latitude=45.764&longitude=4.8357/);
 });
 
-test('storage lists the Mac\'s disk first, with free space under total', async () => {
+test('storage lists the machine\'s own disk first, with free space under total', async () => {
   const { drives } = await import('./features.js');
-  const list = await drives();
+  const { linuxDrives } = await import('./linux.js');
+  const list = process.platform === 'linux' ? await linuxDrives() : await drives();
   assert.ok(list.length >= 1);
   assert.ok(list[0].total > list[0].free && list[0].free > 0);
 });
@@ -127,7 +129,7 @@ test('thermal: the sensors helper is built once and its reading reported', async
   };
   saveDeck(join(h.dir, 'deck.json'), { grid: { cols: 2, rows: 1 }, pages: [{ id: 'a', keys: { 0: { action: { type: 'open', target: 'x' }, live: 'thermal' } } }] });
   const { makeFeatures } = await import('./features.js');
-  const f = makeFeatures({ exec, supportDir: h.dir, deckFile: join(h.dir, 'deck.json') });
+  const f = makeFeatures({ platform: 'darwin', exec, supportDir: h.dir, deckFile: join(h.dir, 'deck.json') });
   assert.deepEqual((await f.state()).thermal, { cpu: 78, fans: [{ rpm: 1673, min: 1000, max: 4900 }], mode: 'auto' });
   assert.equal(h.calls.filter(c => c[0] === 'swiftc' && /sensors\.swift$/.test(c[2])).length, 1);
 });
@@ -140,7 +142,7 @@ test('fans: a preset installs the root helper once (admin prompt), "next" cycles
     if (cmd.endsWith('bin/sensors2')) return JSON.stringify({ cpu: 70, fans: [{ rpm: 2900, min: 1000, max: 4900, ...fans }] });
     return h.exec(cmd, args);
   };
-  const { run } = makeRunner({ exec, supportDir: h.dir, osa: async () => '' });
+  const { run } = makeRunner({ platform: 'darwin', exec, supportDir: h.dir, osa: async () => '' });
   await run({ type: 'fans', mode: 'next' });
   const install = h.calls.find(c => c[0] === 'osascript' && /administrator privileges/.test(c[2]));
   assert.ok(existsSync(FAN_BIN) || install, 'asks for the password to install the helper');
@@ -161,7 +163,7 @@ test('pairing: the code is posted through Helm Bridge when there is one, AppleSc
     if (args[0] === '--notify') { h.calls.push([cmd, ...args]); if (!allowed) throw new Error('not allowed'); return ''; }
     return h.exec(cmd, args);
   };
-  const server = await serve({ port: 0, exec, hushState: [h.hushState], supportDir: h.dir, watch: false, notifier: '/x/helm-bridge', now: (() => { let c = 0; return () => (c += 6000); })() });
+  const server = await serve({ port: 0, platform: 'darwin', exec, hushState: [h.hushState], supportDir: h.dir, watch: false, dialog: false, notifier: '/x/helm-bridge', now: (() => { let c = 0; return () => (c += 6000); })() });
   t.after(() => server.close());
   const pairStart = async () => { await fetch(`http://127.0.0.1:${server.address().port}/pair/start`, { method: 'POST' }); await new Promise(r => setTimeout(r, 10)); };
   await pairStart();
@@ -199,7 +201,7 @@ test('pairing: code exchange, wrong guesses, token required', async t => {
   assert.equal((await call('GET', '/deck', null, 'Bearer nope')).status, 401);
   assert.equal((await call('GET', '/deck', null, '')).status, 401);
   const hello = (await call('GET', '/hello', null, '')).body;
-  assert.deepEqual({ ...hello, id: undefined }, { app: 'helm', name: 'Mac mini', id: undefined });
+  assert.deepEqual({ ...hello, id: undefined }, { app: 'helm', name: 'Mac mini', id: undefined, platform: 'darwin' });
   assert.match(hello.id, /^[0-9a-f]{16}$/);
 
   assert.equal((await call('POST', '/pair', { code: '000000' }, '')).status, 400, 'no pairing in progress');
@@ -447,7 +449,7 @@ test('volume uses the real volume keys (HUD), latest-wins, osascript fallback', 
     return '';
   };
   const keys = () => calls.filter(c => c[0].endsWith('bin/mediakey3')).map(c => c[1]);
-  const r = makeRunner({ exec, supportDir: dir });
+  const r = makeRunner({ platform: 'darwin', exec, supportDir: dir });
 
   await r.run({ type: 'volume', change: -6 }, 'k');
   await r.run({ type: 'volume', mute: 'toggle' }, 'k');
@@ -485,7 +487,7 @@ test('volume uses the real volume keys (HUD), latest-wins, osascript fallback', 
   const dir2 = mkdtempSync(join(tmpdir(), 'helm-'));
   failCompile = true;
   calls.length = 0;
-  const r2 = makeRunner({ exec, supportDir: dir2 });
+  const r2 = makeRunner({ platform: 'darwin', exec, supportDir: dir2 });
   await r2.run({ type: 'volume', change: 6 }, 'k');
   assert.match(calls.at(-1)[2], /\+ 6\)$/, 'no helper: osascript as before');
   await r2.run({ type: 'volume', mute: 'toggle' }, 'k');
@@ -568,10 +570,113 @@ test('runner: commands run one at a time, in order, even across a crash', async 
 
 test('makeRunner sends AppleScript through an injected osa', async () => {
   const calls = [];
-  const r = makeRunner({ exec: async () => '', supportDir: mkdtempSync(join(tmpdir(), 'helm-')), osa: async (s, a) => (calls.push([s, ...a]), s.startsWith('input volume') ? '60' : '') });
+  const r = makeRunner({ platform: 'darwin', exec: async () => '', supportDir: mkdtempSync(join(tmpdir(), 'helm-')), osa: async (s, a) => (calls.push([s, ...a]), s.startsWith('input volume') ? '60' : '') });
   await r.run({ type: 'hotkey', key: 'a', mods: ['cmd'] }, 'k');
   await r.run({ type: 'mic' }, 'k');
   assert.match(calls[0][0], /keystroke/);
   assert.equal(calls[0][1], 'a');
   assert.deepEqual(calls.slice(1).map(c => c[0]), ['input volume of (get volume settings)', 'set volume input volume 0']);
+});
+
+// A fake /sys tree: { 'hwmon0/name': 'coretemp', ... } → a temp dir.
+function sysTree(files) {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-sys-'));
+  for (const [f, v] of Object.entries(files)) { mkdirSync(join(dir, f, '..'), { recursive: true }); writeFileSync(join(dir, f), `${v}\n`); }
+  return dir;
+}
+
+test('linux stat parsers: memory, mounts, battery, thermals', async () => {
+  assert.equal(meminfoUsed('MemTotal:       16000000 kB\nMemFree:  1000 kB\nMemAvailable:    4000000 kB\n'), 75);
+  assert.equal(meminfoUsed('nothing'), null);
+  assert.deepEqual(dataMounts([
+    '/dev/loop0 /snap/core24/1 squashfs ro 0 0',
+    '/dev/nvme0n1p1 /boot/efi vfat rw 0 0',
+    'tmpfs /run tmpfs rw 0 0',
+    '/dev/sdb1 /mnt/big\\040disk ext4 rw 0 0',
+    '/dev/nvme0n1p2 / ext4 rw 0 0',
+    '/dev/nvme0n1p2 /var/snap/x ext4 rw 0 0',
+  ].join('\n')), ['/', '/mnt/big disk']);
+  assert.deepEqual(await linuxBattery(sysTree({ 'AC/type': 'Mains', 'AC/online': '1', 'BAT0/type': 'Battery', 'BAT0/capacity': '57', 'BAT0/status': 'Charging' })), { percent: 57, charging: true, ac: true });
+  assert.deepEqual(await linuxBattery(sysTree({})), { percent: null, charging: false, ac: false });
+  // The CPU package sensor wins over cores and over the disk; fans without a max get a 5000 rpm scale.
+  const t = await linuxThermal(sysTree({
+    'hwmon0/name': 'nvme', 'hwmon0/temp1_input': '80000',
+    'hwmon1/name': 'coretemp', 'hwmon1/temp1_input': '52000', 'hwmon1/temp1_label': 'Package id 0', 'hwmon1/temp2_input': '61000', 'hwmon1/temp2_label': 'Core 0',
+    'hwmon2/name': 'nct6775', 'hwmon2/fan1_input': '1200',
+  }));
+  assert.deepEqual(t, { cpu: 52, fans: [{ rpm: 1200, min: 0, max: 5000 }], mode: 'auto' });
+  assert.equal(await linuxThermal(sysTree({ 'hwmon0/name': 'nvme', 'hwmon0/temp1_input': '40000' })), null, 'a disk sensor is not the chip');
+});
+
+test('linux: Mac-only keys are refused, scripts and opening things run, no Mac state', async t => {
+  const h = harness();
+  const { run, macState } = makeRunner({ platform: 'linux', exec: h.exec, supportDir: h.dir, osa: async () => assert.fail('no AppleScript on Linux') });
+  await assert.rejects(run({ type: 'hotkey', key: 'a' }), /only work on a Mac/);
+  await assert.rejects(run({ type: 'multi', steps: [{ type: 'media', key: 'play' }] }), /only work on a Mac/);
+  await run({ type: 'script', command: 'echo hi' });
+  await run({ type: 'open', target: 'https://example.com' });
+  await run({ type: 'open', target: 'firefox' });
+  assert.deepEqual(h.calls.map(c => c[0]), [process.env.SHELL || '/bin/sh', 'xdg-open', 'gtk-launch']);
+  assert.deepEqual(await macState(), { volume: null, muted: false, micMuted: false, app: null, dimmable: false });
+});
+
+test('pairing code: written for --code (owner-only), removed once paired; Linux notifies with notify-send', async t => {
+  const h = harness();
+  const server = await serve({ port: 0, platform: 'linux', exec: h.exec, hushState: [], supportDir: h.dir, watch: false, now: (() => { let c = 0; return () => (c += 6000); })() });
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  assert.equal((await (await fetch(`${base}/hello`)).json()).platform, 'linux');
+  await fetch(`${base}/pair/start`, { method: 'POST' });
+  const file = join(h.dir, 'pairing-code');
+  const { code, expires } = JSON.parse(readFileSync(file, 'utf8'));
+  assert.match(code, /^\d{6}$/);
+  assert.ok(expires > 0);
+  if (process.platform !== 'win32') assert.equal((await import('node:fs')).statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(h.calls.find(c => c[0] === 'notify-send'), ['notify-send', '-u', 'critical', 'Helm pairing', `Enter ${code} on your iPad`]);
+  await fetch(`${base}/pair`, { method: 'POST', body: JSON.stringify({ code }) });
+  assert.equal(existsSync(file), false);
+});
+
+test('vitals: every health stat whatever the deck shows, token required', async t => {
+  const { call } = await start(t);
+  assert.equal((await call('GET', '/vitals', null, '')).status, 401);
+  const v = (await call('GET', '/vitals')).body;
+  assert.equal(v.name, 'Mac mini');
+  assert.equal(v.platform, 'darwin');
+  assert.equal(v.memory, Math.round((100 * 16384 * 200000) / (await import('node:os')).totalmem()));
+  for (const k of ['cpu', 'load', 'cores', 'uptime']) assert.equal(typeof v[k], 'number', k);
+  assert.ok(Array.isArray(v.storage));
+  assert.ok('macBattery' in v);
+});
+
+test('tailnet: lists online peers that answer as Helm bridges, IPv4 only, cached', async t => {
+  const h = harness();
+  let statusCalls = 0;
+  const exec = async (cmd, args) => {
+    if (cmd === 'tailscale') {
+      statusCalls++;
+      return JSON.stringify({ Peer: {
+        a: { Online: true, DNSName: 'homestation.tail1.ts.net.', TailscaleIPs: ['100.1.1.1', 'fd7a::1'] },
+        b: { Online: true, TailscaleIPs: ['100.2.2.2'] },
+        c: { Online: false, TailscaleIPs: ['100.3.3.3'] },
+        d: { Online: true, TailscaleIPs: ['fd7a::4'] },
+      } });
+    }
+    return h.exec(cmd, args);
+  };
+  const asked = [];
+  const fakeFetch = async url => {
+    if (url.startsWith('http://127.0.0.1')) return fetch(url);
+    asked.push(url);
+    if (url.includes('100.1.1.1')) return { json: async () => ({ app: 'helm', name: 'homestation', id: 'abc', platform: 'linux' }) };
+    if (url.includes('100.2.2.2')) return { json: async () => ({ hello: 'some other server' }) };
+    throw new Error('unreachable');
+  };
+  const server = await serve({ port: 0, platform: 'darwin', exec, fetch: fakeFetch, hushState: [], supportDir: h.dir, watch: false, dialog: false, now: () => 1e12 });
+  t.after(() => server.close());
+  const get = async () => (await fetch(`http://127.0.0.1:${server.address().port}/tailnet`)).json();
+  assert.deepEqual(await get(), [{ name: 'homestation', host: 'homestation.tail1.ts.net', port: 7733, id: 'abc', platform: 'linux' }]);
+  assert.deepEqual(asked.sort(), ['http://100.1.1.1:7733/hello', 'http://100.2.2.2:7733/hello']);
+  await get();
+  assert.equal(statusCalls, 1, 'cached');
 });

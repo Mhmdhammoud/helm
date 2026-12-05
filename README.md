@@ -29,10 +29,30 @@ foreground, the permission belongs to your terminal instead. Hush actions and th
 [Hush](https://github.com/Mhmdhammoud/hush) installed and running: the bridge reads its state file and
 sends `hush://` commands to it, nothing else.
 
+## Set up a Linux machine
+
+The bridge also runs on Linux (tested on Ubuntu, desktop and cloud VM) with Node 20+, nothing else to install.
+There it reports live stats (CPU, memory, disk, chip temperature and fans from `/sys/class/hwmon`, battery,
+load and uptime) and runs shell-command, open and page keys; keys that drive macOS (hotkeys, typing, media,
+volume, Shortcuts, Hush, fans) answer "only work on a Mac".
+
+```sh
+node bridge/server.js --install    # systemd user unit "helm-bridge", kept running while logged out
+node bridge/server.js --code       # the pairing code the iPad is waiting for
+```
+
+A paired iPad can run shell commands, and Linux boxes are often on the internet, so on Linux the bridge
+listens only on the machine's [Tailscale](https://tailscale.com) address (set `HELM_HOST` to override, e.g.
+`0.0.0.0` on a private LAN). Bonjour works if Avahi is installed; otherwise use **Add by address** on the iPad
+with the Tailscale IP. Settings live in `~/.config/helm/`, the log in `~/.config/helm/bridge.log`.
+
 ## Pair the iPad
 
-Open Helm; every Mac running the bridge is listed. Tap one, and the Mac shows a 6-digit code as a
-notification; type it on the iPad. Pair as many Macs as you like and switch from the top bar.
+Open Helm; every machine running the bridge is listed: on the local network over Bonjour, and on your
+[Tailscale](https://tailscale.com) tailnet through any bridge the iPad can already reach (Bonjour doesn't cross
+Tailscale; that bridge asks its tailnet peers who answers as Helm). Anything else: **Add by address**. Tap one, and the Mac shows a
+6-digit code in a dialog (a Linux desktop as a notification); type it on the iPad. On any machine,
+`node bridge/server.js --code` prints the current code. Pair as many Macs as you like and switch from the top bar.
 `node bridge/server.js --unpair-all` forgets every iPad. Anyone paired can run scripts on the Mac,
 as with any Stream Deck, so pair only your own devices.
 
@@ -74,6 +94,9 @@ as with any Stream Deck, so pair only your own devices.
 - **Focus / Do Not Disturb**: make a Shortcut named "Toggle Focus" (Shortcuts app → Set Focus → Do
   Not Disturb, Toggle) and put it on a Shortcut key.
 - **Grid**: 4×3, 5×3, 6×4 or 8×4 (tap the size in Edit). Works in landscape and portrait.
+- **All machines**: with two or more machines paired, the top bar's "All machines" shows every one's health
+  at once (CPU, memory, disk, temperature, battery, load, uptime; refreshed every 3s, red at 90%). Tap a
+  machine to open its deck.
 
 ## Build the iPad app
 
@@ -84,11 +107,11 @@ open Helm.xcworkspace   # pick your team and the iPad; Release bundles the JS (n
 
 ## Bridge API
 
-Unauthenticated: `GET /hello` → `{app, name, id}`, `POST /pair/start`, `POST /pair {code, device}` → `{token, name, id}`.
+Unauthenticated: `GET /hello` → `{app, name, id, platform}`, `GET /tailnet` → other Helm bridges on the tailnet `[{name, host, port, id, platform}]`, `POST /pair/start`, `POST /pair {code, device}` → `{token, name, id}`.
 `id` is the bridge's stable random id (`id` file in the state folder); the iPad uses it to find a paired Mac
 again over Bonjour when its address changes.
 With `Authorization: Bearer <token>`: `GET /deck`, `PUT /deck`, `POST /run {action, id}`,
-`GET /state`, `GET /apps`, `GET /shortcuts`, `GET /icon?app=Name|/path/To.app` (PNG), `GET /running`
+`GET /state`, `GET /vitals` (every health stat, whatever the deck shows), `GET /apps`, `GET /shortcuts`, `GET /icon?app=Name|/path/To.app` (PNG), `GET /running`
 (`[{name, path}]`), `GET /artwork` (current track's PNG).
 
 `POST /run` answers when the action finishes or after 250ms, whichever comes first (`{ok, pending: true}` in
@@ -100,7 +123,7 @@ Live state: WebSocket `GET /live` (same port, same bearer header). The first mes
 `{"t":"hb"}` plus a ping every 5s. Volume and mic changes arrive within ~100ms; everything else is polled
 every second, and only while an iPad is connected. Close code 4001 means the iPad was unpaired.
 `GET /state` still returns the full state in one request.
-State: `~/Library/Application Support/Helm/` (`deck.json`, `tokens.json` with hashed tokens, `id`,
+State: `~/Library/Application Support/Helm/` on a Mac, `~/.config/helm/` on Linux (`deck.json`, `tokens.json` with hashed tokens, `id`,
 `icons/`, `bin/` for the compiled Swift helpers).
 
 ## Test

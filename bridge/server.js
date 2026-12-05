@@ -1,24 +1,30 @@
 #!/usr/bin/env node
-// Helm bridge: the Mac side of the Helm iPad deck. Stores the deck, runs key actions, reports live state.
+// Helm bridge: the computer side of the Helm iPad deck. Stores the deck, runs key actions, reports live state.
+// Runs on macOS (everything) and Linux (live stats, scripts, opening things).
 //   node bridge/server.js               serve on :7733 and advertise as _helm._tcp (Bonjour)
-//   node bridge/server.js --install     run at login (LaunchAgent); --uninstall removes it
+//   node bridge/server.js --install     run at login (LaunchAgent / systemd user unit); --uninstall removes it
+//   node bridge/server.js --code        print the pairing code the iPad is waiting for
 //   node bridge/server.js --unpair-all  forget every paired iPad
-// The iPad finds this Mac over Bonjour and pairs with a 6-digit code shown here as a notification;
+// The iPad finds this machine over Bonjour (or by address) and pairs with a 6-digit code shown here in a dialog
+// (Mac) or a notification (Linux desktop), and always readable with --code;
 // after that every request carries that iPad's own bearer token. Live state is pushed over a WebSocket on /live.
 // Anyone with the token can run scripts on this Mac, as with any Stream Deck: keep it on your own network.
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { chmodSync, copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { appIcon, installFans, listApps, makeRunner, realExec } from './actions.js';
+import { appIcon, installFans, listApps, makeRunner, realExec, swiftHelper } from './actions.js';
 import { BadRequest, loadDeck, saveDeck, validateDeck } from './deck.js';
 import { makeFeatures } from './features.js';
+import { systemdUnit } from './linux.js';
 
-const SUPPORT = process.env.HELM_SUPPORT_DIR || join(homedir(), 'Library/Application Support/Helm');
+const LINUX = process.platform === 'linux';
+const SUPPORT = process.env.HELM_SUPPORT_DIR
+  || (LINUX ? join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'helm') : join(homedir(), 'Library/Application Support/Helm'));
 const PORT = Number(process.env.HELM_PORT ?? 7733);
 // Hush publishes its live state here (sandboxed builds inside their container); the newer file wins.
 const HUSH_STATE = [
@@ -41,6 +47,13 @@ const readBody = req => new Promise((resolve, reject) => {
   req.on('end', () => { try { resolve(b ? JSON.parse(b) : {}); } catch (e) { reject(e); } });
   req.on('error', reject);
 });
+
+// The pairing window helper's binary name; bump it when pairwindow.swift changes.
+const PAIR_WINDOW = 'pairwindow1';
+// Fallback without the Xcode tools: one OK button (no Cancel) and gone after the code's 2 minutes; the code reaches AppleScript as argv.
+const CODE_DIALOG = `on run argv
+display dialog ("Enter this code on your iPad:" & return & return & item 1 of argv) with title "Helm pairing" buttons {"OK"} default button 1 giving up after 120 with icon note
+end run`;
 
 const sleep = ms => new Promise(r => setTimeout(r, ms).unref());
 
@@ -91,12 +104,14 @@ function watchVolume(onChange) {
 export function serve({
   port = PORT, exec = realExec, hushState = HUSH_STATE, supportDir = SUPPORT, name = 'Mac',
   pollMs = 1000, heartbeatMs = 5000, runWaitMs = 250, watch = true, now = Date.now, notifier = process.env.HELM_NOTIFIER, fetch = globalThis.fetch,
+  platform = process.platform, host = '0.0.0.0', dialog = platform === 'darwin',
 } = {}) {
+  const mac = platform === 'darwin';
   const deckFile = join(supportDir, 'deck.json');
   const tokensFile = join(supportDir, 'tokens.json');
   const id = bridgeId(supportDir);
-  const runner = makeRunner({ exec, supportDir });
-  const features = makeFeatures({ exec, supportDir, deckFile, fetch });
+  const runner = makeRunner({ exec, supportDir, platform });
+  const features = makeFeatures({ exec, supportDir, deckFile, fetch, platform });
   const authed = h => /^Bearer .+/.test(h ?? '') && !!loadTokens(tokensFile)[sha(h.slice(7))];
 
   // One pairing code at a time, valid 2 minutes, burned after 5 wrong guesses. Across codes: a new code at
@@ -114,18 +129,65 @@ export function serve({
   // Through the Helm Bridge app when running as the login item (Helm's name and icon), else AppleScript.
   // Not awaited: the first time, Helm Bridge waits for the user to allow notifications.
   const notify = (title, body, code) => {
+    if (!mac) return exec('notify-send', ['-u', 'critical', title, body]).catch(() => {}); // Linux desktops; servers just log it
     const script = () => exec('osascript', ['-e', `on run argv\ndisplay notification ("Enter " & item 1 of argv & " on your iPad") with title ${JSON.stringify(title)}\nend run`, code]);
     (notifier ? exec(notifier, ['--notify', title, body], 90_000).catch(script) : script()).catch(() => {});
   };
+  // The code also goes to a file only this user can read, for `--code` (headless machines, or a missed popup).
+  const codeFile = join(supportDir, 'pairing-code');
+  let codeWin = null; // the Mac's code dialog, closed once paired or replaced by a new code
+  const closeCode = () => { codeWin?.kill(); codeWin = null; rmSync(codeFile, { force: true }); };
+  const showCode = (code, expires) => {
+    closeCode();
+    mkdirSync(supportDir, { recursive: true });
+    writeFileSync(codeFile, JSON.stringify({ code, expires }), { mode: 0o600 });
+    if (!dialog) return notify('Helm pairing', `Enter ${code} on your iPad`, code);
+    // A window stays on screen until closed (or the code expires), unlike a notification that Focus can hide:
+    // Helm's own (bridge/pairwindow.swift), or a plain AppleScript dialog if that can't be built.
+    const open = (cmd, args) => {
+      const p = spawn(cmd, args, { stdio: 'ignore' });
+      codeWin = p;
+      p.on('error', () => notify('Helm pairing', `Enter ${code} on your iPad`, code));
+      p.on('exit', (status, signal) => {
+        if (codeWin === p) codeWin = null;
+        if (status && !signal) notify('Helm pairing', `Enter ${code} on your iPad`, code); // no window allowed: fall back
+      });
+    };
+    swiftHelper(supportDir, PAIR_WINDOW, 'pairwindow.swift', exec).then(bin => {
+      if (pairing?.code !== code) return; // paired, or a newer code, while it was building
+      if (bin) open(bin, [code, String(expires), join(supportDir, 'Helm Bridge.app/Contents/Resources/HelmBridge.icns')]);
+      else open('osascript', ['-e', CODE_DIALOG, code]);
+    });
+  };
+  // Other Helm bridges on the tailnet: Bonjour doesn't cross Tailscale and the iPad can't list tailnet peers,
+  // so a bridge it can reach does it for it. Only machines that answer as a Helm bridge are listed (the same
+  // name/address/id they already tell anyone who asks /hello). Cached 15s.
+  let tailnetCache = { at: -Infinity, value: [] };
+  const tailnet = async () => {
+    if (now() - tailnetCache.at < 15_000) return tailnetCache.value;
+    let peers = [];
+    try {
+      const st = JSON.parse(await exec('tailscale', ['status', '--json']));
+      peers = Object.values(st.Peer ?? {}).filter(p => p.Online).map(p => ({
+        ip: p.TailscaleIPs?.find(ip => /^\d+\.\d+\.\d+\.\d+$/.test(ip)),
+        dns: p.DNSName?.replace(/\.$/, ''), // MagicDNS name: survives the machine's address changing
+      })).filter(p => p.ip);
+    } catch {}
+    const found = await Promise.all(peers.map(({ ip, dns }) => fetch(`http://${ip}:${PORT}/hello`, { signal: AbortSignal.timeout(1500) })
+      .then(r => r.json()).then(h => (h?.app === 'helm' ? { name: h.name, host: dns || ip, port: PORT, id: h.id, platform: h.platform } : null), () => null)));
+    tailnetCache = { at: now(), value: found.filter(Boolean) };
+    return tailnetCache.value;
+  };
   const unauthed = {
-    'GET /hello': () => ({ app: 'helm', name, id }),
+    'GET /hello': () => ({ app: 'helm', name, id, platform }),
+    'GET /tailnet': tailnet,
     'POST /pair/start': async () => {
       if (locked()) throw lockedError();
       if (now() - lastStart < 5000) throw new BadRequest('wait a few seconds before asking for a new code');
       lastStart = now();
       pairing = { code: String(randomInt(0, 1e6)).padStart(6, '0'), expires: now() + 120_000, tries: 0 };
       console.log(`pairing code: ${pairing.code}`);
-      notify('Helm pairing', `Enter ${pairing.code} on your iPad`, pairing.code);
+      showCode(pairing.code, pairing.expires);
       return { name };
     },
     'POST /pair': async req => {
@@ -138,6 +200,7 @@ export function serve({
         throw new BadRequest('wrong code');
       }
       pairing = null;
+      closeCode();
       const t = randomBytes(32).toString('base64url');
       saveTokens(tokensFile, { ...loadTokens(tokensFile), [sha(t)]: { device: String(device ?? 'iPad').slice(0, 64), pairedAt: new Date().toISOString() } });
       return { token: t, name, id };
@@ -192,7 +255,7 @@ export function serve({
   async function hub() {
     if (looping) return;
     looping = true;
-    const stopWatch = watch && watchVolume(v => { newest.mac = ++seq; publish('mac', { ...snapshot.mac, ...v }); });
+    const stopWatch = watch && mac && watchVolume(v => { newest.mac = ++seq; publish('mac', { ...snapshot.mac, ...v }); });
     const beat = setInterval(() => {
       for (const c of clients) {
         if (!authed(c.auth)) { c.end(closeFrame(4001, 'unauthorized')); clients.delete(c); continue; }
@@ -229,8 +292,9 @@ export function serve({
       const [mac, hp, extra] = await Promise.all([runner.macState().catch(e => ({ error: e.message })), headphones(), features.state()]);
       return { mac, headphones: hp, toggles: runner.toggles, ...extra };
     },
+    'GET /vitals': async () => ({ name, ...(await features.vitals()) }),
     'GET /apps': () => listApps(),
-    'GET /shortcuts': async () => (await exec('shortcuts', ['list'])).split('\n').filter(Boolean),
+    'GET /shortcuts': async () => (mac ? (await exec('shortcuts', ['list'])).split('\n').filter(Boolean) : []),
     'GET /running': () => features.running(),
   };
 
@@ -285,7 +349,7 @@ export function serve({
     clients.add(socket);
     hub();
   });
-  return new Promise(resolve => server.listen(port, '0.0.0.0', () => resolve(server)));
+  return new Promise((resolve, reject) => server.once('error', reject).listen(port, host, () => resolve(server)));
 }
 
 const LAUNCH_AGENT = join(homedir(), 'Library/LaunchAgents/app.helm.bridge.plist');
@@ -351,6 +415,48 @@ async function install() {
   console.log(`Helm bridge installed; it starts at login. Log: ${log}`);
 }
 
+// Linux: a systemd user unit, plus lingering so it runs with nobody logged in (servers, a box you SSH into).
+const UNIT = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'systemd/user/helm-bridge.service');
+async function installLinux() {
+  mkdirSync(dirname(UNIT), { recursive: true });
+  mkdirSync(SUPPORT, { recursive: true });
+  const log = join(SUPPORT, 'bridge.log');
+  writeFileSync(UNIT, systemdUnit(process.execPath, fileURLToPath(import.meta.url), log));
+  await realExec('systemctl', ['--user', 'daemon-reload']);
+  await realExec('systemctl', ['--user', 'enable', 'helm-bridge']);
+  await realExec('systemctl', ['--user', 'restart', 'helm-bridge']);
+  await realExec('loginctl', ['enable-linger']).catch(() => console.log('Could not enable lingering; run `sudo loginctl enable-linger $USER` so it runs while logged out.'));
+  console.log(`Helm bridge installed (systemd user unit helm-bridge). Log: ${log}`);
+}
+
+async function uninstallLinux() {
+  await realExec('systemctl', ['--user', 'disable', '--now', 'helm-bridge']).catch(() => {});
+  rmSync(UNIT, { force: true });
+  console.log('Helm bridge uninstalled.');
+}
+
+/**
+ * Where to listen. A Mac listens everywhere (its LAN, for Bonjour). Linux machines are often reachable from the
+ * internet (a cloud VM), and a paired iPad can run shell commands, so they listen only on their Tailscale address
+ * unless HELM_HOST says otherwise. No Tailscale address yet (it starts after us at boot): fail, systemd retries.
+ */
+async function listenHost() {
+  if (process.env.HELM_HOST) return process.env.HELM_HOST;
+  if (!LINUX) return '0.0.0.0';
+  const ip = (await realExec('tailscale', ['ip', '-4']).catch(() => '')).split('\n')[0].trim();
+  if (!ip) throw new Error('no Tailscale address; start Tailscale, or set HELM_HOST (e.g. 0.0.0.0 on a private LAN)');
+  return ip;
+}
+
+/** `--code`: the pairing code the iPad is waiting for, if there is one. */
+function printCode() {
+  try {
+    const { code, expires } = JSON.parse(readFileSync(join(SUPPORT, 'pairing-code'), 'utf8'));
+    if (Date.now() < expires) return console.log(`${code}  (valid ${Math.round((expires - Date.now()) / 1000)}s more)`);
+  } catch {}
+  console.log('No pairing in progress. Tap this machine in Helm on the iPad, then run this again.');
+}
+
 async function uninstall(quiet) {
   await realExec('launchctl', ['bootout', `gui/${process.getuid()}/app.helm.bridge`]).catch(() => {});
   if (!quiet) { rmSync(LAUNCH_AGENT, { force: true }); console.log('Helm bridge uninstalled.'); }
@@ -358,16 +464,22 @@ async function uninstall(quiet) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const arg = process.argv[2];
-  if (arg === '--install') await install();
-  else if (arg === '--uninstall') await uninstall();
+  if (arg === '--install') await (LINUX ? installLinux() : install());
+  else if (arg === '--uninstall') await (LINUX ? uninstallLinux() : uninstall());
+  else if (arg === '--code') printCode();
   else if (arg === '--unpair-all') { rmSync(join(SUPPORT, 'tokens.json'), { force: true }); console.log('Forgot every paired iPad.'); }
   else {
-    const name = await realExec('scutil', ['--get', 'ComputerName']).catch(() => 'Mac');
-    await serve({ name });
-    // dns-sd ships with macOS; it keeps the Bonjour record alive for as long as it runs.
-    const ad = spawn('dns-sd', ['-R', name, '_helm._tcp', 'local', String(PORT)], { stdio: 'ignore' });
+    const name = LINUX ? hostname() : await realExec('scutil', ['--get', 'ComputerName']).catch(() => 'Mac');
+    const host = await listenHost();
+    await serve({ name, host });
+    if (!LINUX) swiftHelper(SUPPORT, PAIR_WINDOW, 'pairwindow.swift'); // built now, so the first code shows at once
+    // dns-sd ships with macOS and keeps the Bonjour record alive while it runs; Linux uses Avahi when it's
+    // installed. Without it, add the machine on the iPad by address.
+    const ad = LINUX ? spawn('avahi-publish-service', [name, '_helm._tcp', String(PORT)], { stdio: 'ignore' })
+      : spawn('dns-sd', ['-R', name, '_helm._tcp', 'local', String(PORT)], { stdio: 'ignore' });
+    ad.on('error', () => {});
     process.on('exit', () => ad.kill());
     for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));
-    console.log(`helm bridge "${name}" on :${PORT}`);
+    console.log(`helm bridge "${name}" on ${host}:${PORT}`);
   }
 }
