@@ -13,13 +13,11 @@ import { machineIcon } from './src/MachineEdit';
 import { HushPanel } from './src/HushPanel';
 import { Pairing } from './src/Pairing';
 import { Splash } from './src/Splash';
-import { IdleScreen, useIdle } from './src/Idle';
 import type { Deck } from './src/types';
 import { C } from './src/theme';
 
 export default function App() {
   const macs = useMacs();
-  const idle = useIdle();
   const [showMacs, setShowMacs] = useState(false);
   const [showFleet, setShowFleet] = useState(false);
   const [panel, setPanel] = useState<'hush' | null>(null);
@@ -79,11 +77,10 @@ export default function App() {
   }
 
   return (
-    <GestureHandlerRootView style={st.root} onStartShouldSetResponderCapture={() => { idle.touched(); return false; }}>
+    <GestureHandlerRootView style={st.root}>
       <StatusBar hidden />
       <Backdrop />
       {screen}
-      {idle.idle && <IdleScreen onWake={idle.wake} />}
       <Splash ready={macs.loaded && (!macs.current || !!deck || !!deckError)} />
     </GestureHandlerRootView>
   );
