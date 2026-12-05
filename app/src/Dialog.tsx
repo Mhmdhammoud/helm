@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { KeyboardAvoidingView, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import Animated, { FadeIn, FadeOut, ZoomIn } from 'react-native-reanimated';
+import Animated, { FadeIn, FadeOut, Keyframe } from 'react-native-reanimated';
 import { C } from './theme';
 
 /**
@@ -15,6 +15,9 @@ type Req =
 
 // Hosts stack: the app's own, plus one inside any sheet that's open (a native sheet covers the app's overlay).
 // The newest host shows the dialog.
+// A quick fade with a slight grow; no spring, no overshoot.
+const enter = new Keyframe({ 0: { opacity: 0, transform: [{ scale: 0.96 }] }, 100: { opacity: 1, transform: [{ scale: 1 }] } }).duration(160);
+
 const hosts: ((r: Req) => void)[] = [];
 const ask = <T,>(r: Omit<Req, 'done'>, fallback: T) =>
   new Promise<T>(resolve => (hosts.length ? hosts[hosts.length - 1]({ ...r, done: resolve } as Req) : resolve(fallback)));
@@ -46,7 +49,7 @@ export function DialogHost() {
       <Pressable style={StyleSheet.absoluteFill} onPress={cancel} accessibilityLabel="Cancel" />
       {/* The keyboard pushes the card up instead of covering a prompt. */}
       <KeyboardAvoidingView behavior="padding" style={st.center} pointerEvents="box-none">
-        <Animated.View entering={ZoomIn.springify().damping(22).stiffness(320)} style={st.card}>
+        <Animated.View entering={enter} style={st.card}>
           <Text style={st.title}>{req.title}</Text>
           {req.message ? <Text style={st.message}>{req.message}</Text> : null}
           {req.kind === 'confirm' && req.detail ? <Text style={st.detail} selectable>{req.detail}</Text> : null}
