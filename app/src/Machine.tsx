@@ -175,10 +175,6 @@ export function RunAll({ macs, visible, onClose, recents, onRan }: {
   const [only, setOnly] = useState<string | null>(null); // one machine's host, or null for all
   const [copied, setCopied] = useState<string | null>(null);
   const targets = macs.filter(m => !only || m.host === only);
-  const pickTarget = async () => {
-    const i = await dialog.menu({ title: 'Run on', options: [{ label: 'All machines' }, ...macs.map(m => ({ label: m.name }))] });
-    if (i != null) setOnly(i === 0 ? null : macs[i - 1].host);
-  };
   const run = async (cmd: string) => {
     const title = targets.length === 1 ? `Run on ${targets[0].name}?` : `Run on all ${targets.length} machines?`;
     if (!(await dialog.confirm({ title, detail: cmd, action: targets.length === 1 ? 'Run' : 'Run everywhere', destructive: true,
@@ -198,11 +194,20 @@ export function RunAll({ macs, visible, onClose, recents, onRan }: {
       <View style={st.scrim}>
         <View style={[st.sheet, st.sheetTall]}>
           <View style={st.sheetHead}>
-            <Text style={st.sheetTitle}>Run on</Text>
-            <Pill label={only ? macs.find(m => m.host === only)?.name ?? 'All machines' : 'All machines'} symbol="chevron-down" onPress={pickTarget} />
-            <View style={st.grow} />
+            <Text style={st.sheetTitle}>Run a command</Text>
             <Pill label="Done" onPress={() => { setResults({}); onClose(); }} />
           </View>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={st.suggestRow} contentContainerStyle={st.seg}>
+            {[{ host: null, name: 'All machines', icon: 'layers' }, ...macs.map(m => ({ host: m.host, name: m.name, icon: machineIcon(m) }))].map(t => {
+              const on = only === t.host;
+              return (
+                <Pressable key={t.host ?? 'all'} onPress={() => setOnly(t.host)} style={({ pressed }) => [st.segItem, on && st.segOn, pressed && !on && st.pressed]}>
+                  <Symbol name={t.icon} size={15} weight="medium" color={on ? C.bg : C.secondary} />
+                  <Text style={[st.segText, on && st.segTextOn]} numberOfLines={1}>{t.name}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
           <Prompt placeholder="e.g. helm-bridge update, uptime, docker ps" action="Run" symbol="play" onSubmit={run} />
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.suggest} style={st.suggestRow}>
             {[...recents, ...COMMON.filter(c => !recents.includes(c))].map(c => (
@@ -372,9 +377,13 @@ const st = StyleSheet.create({
   results: { gap: 12, paddingBottom: 12 },
   suggestRow: { flexGrow: 0, flexShrink: 0 },
   suggest: { gap: 8 },
-  sugg: { height: 32, paddingHorizontal: 12, borderRadius: 10, justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.06)' },
+  sugg: { height: 32, paddingHorizontal: 14, borderRadius: 16, justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.05)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.12)' },
   suggText: { color: C.secondary, fontSize: 13, fontFamily: 'Menlo' },
-  grow: { flex: 1 },
+  seg: { gap: 4, padding: 4, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.05)' },
+  segItem: { flexDirection: 'row', alignItems: 'center', gap: 7, height: 36, paddingHorizontal: 14, borderRadius: 18 },
+  segOn: { backgroundColor: C.silver },
+  segText: { color: C.secondary, fontSize: 14, fontWeight: '600' },
+  segTextOn: { color: C.bg },
   result: { borderRadius: 14, padding: 14, gap: 8, backgroundColor: 'rgba(0,0,0,0.3)' },
   resultHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   code: { fontSize: 13, fontWeight: '700', marginBottom: 6 },
