@@ -8,7 +8,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { client, useLive, useMacs } from './src/api';
 import { Backdrop } from './src/Backdrop';
 import { DeckScreen } from './src/DeckScreen';
-import { Fleet } from './src/Fleet';
+import { Fleet, warmFleet } from './src/Fleet';
 import { HushPanel } from './src/HushPanel';
 import { Pairing } from './src/Pairing';
 import { Splash } from './src/Splash';
@@ -26,6 +26,7 @@ export default function App() {
   const [deckError, setDeckError] = useState<string | null>(null);
   const api = useMemo(() => (macs.current ? client(macs.current) : null), [macs.current]); // eslint-disable-line react-hooks/exhaustive-deps
   const live = useLive(api);
+  useEffect(() => { if (macs.loaded) warmFleet(macs.macs); }, [macs.loaded]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setDeckState(null);
