@@ -9,7 +9,7 @@ import test from 'node:test';
 import { FAN_BIN, appIcon, dimmable, fanMode, hotkeyScript, makeRunner, parseHush } from './actions.js';
 import { cpuLoad, macBattery, memoryUsed } from './features.js';
 import { dataMounts, linuxBattery, linuxThermal, meminfoUsed } from './linux.js';
-import { defaultDeck, saveDeck, validateDeck } from './deck.js';
+import { defaultDeck, saveDeck, starterDeck, validateDeck } from './deck.js';
 import { makeOsa } from './runner.js';
 import { serve } from './server.js';
 
@@ -301,8 +301,9 @@ test('helpers', () => {
 
 test('live Mac info: only sources the deck uses, now playing never launches a player', async t => {
   const { call, calls, dir, base, token } = await start(t);
+  saveDeck(join(dir, 'deck.json'), defaultDeck());
   const plain = (await call('GET', '/state')).body;
-  assert.equal(plain.nowPlaying, undefined, 'default deck uses none of them');
+  assert.equal(plain.nowPlaying, undefined, 'an empty deck uses none of them');
   assert.equal(calls.filter(c => ['ps', 'vm_stat'].includes(c[0])).length, 0);
 
   const deck = defaultDeck();
@@ -679,4 +680,12 @@ test('tailnet: lists online peers that answer as Helm bridges, IPv4 only, cached
   assert.deepEqual(asked.sort(), ['http://100.1.1.1:7733/hello', 'http://100.2.2.2:7733/hello']);
   await get();
   assert.equal(statusCalls, 1, 'cached');
+});
+
+test('starter deck: valid on both platforms; Linux gets no keys that only work on a Mac', () => {
+  validateDeck(starterDeck('darwin'));
+  const linux = validateDeck(starterDeck('linux'));
+  const types = linux.pages.flatMap(p => Object.values(p.keys).flatMap(k => [k.action.type, k.hold?.type]));
+  assert.ok(types.every(t => !t || ['page', 'back', 'open', 'script'].includes(t)), types.join());
+  assert.deepEqual(linux.dials, []);
 });

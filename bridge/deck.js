@@ -11,7 +11,7 @@ export const ACTION_TYPES = [
 ];
 export const LIVE = ['mic', 'volume', 'battery', 'anc', 'toggle', 'nowplaying', 'cpu', 'memory', 'macbattery', 'clock', 'system', 'weather', 'storage', 'thermal'];
 
-/** First-run deck: one empty page. Nothing is preset; people add keys from the library in Edit. */
+/** An empty deck: one page, no keys. */
 export function defaultDeck() {
   return {
     version: 1,
@@ -58,8 +58,70 @@ export function validateDeck(d) {
   return d;
 }
 
+const w2 = { w: 2, h: 1 };
+const hotkey = (key, ...mods) => ({ type: 'hotkey', key, mods });
+
+/**
+ * What a new machine starts with: the everyday widgets and keys, nothing tied to one person's apps.
+ * On Linux, keys that only drive macOS are left out and the widgets open the Now page instead.
+ */
+export function starterDeck(platform = process.platform) {
+  if (platform !== 'darwin') {
+    const now = { type: 'page', page: 'now' };
+    return {
+      version: 1, grid: { cols: 6, rows: 4 }, autoProfile: true, dials: [],
+      pages: [
+        { id: 'main', name: 'Main', keys: {
+          0: { title: 'Storage', live: 'storage', icon: { symbol: 'hard-drive' }, span: w2, action: now },
+          2: { title: 'Weather', live: 'weather', icon: { symbol: 'cloud-sun' }, span: w2, action: now },
+          4: { title: 'System', live: 'system', icon: { symbol: 'gauge' }, span: w2, action: now },
+          6: { title: 'Thermals', live: 'thermal', icon: { symbol: 'thermometer' }, span: w2, action: now },
+        } },
+        { id: 'now', name: 'Now', keys: {
+          0: { title: 'Back', action: { type: 'back' } },
+          1: { title: 'Clock', live: 'clock', action: { type: 'back' } },
+          2: { title: 'CPU', live: 'cpu', icon: { symbol: 'cpu' }, action: { type: 'back' } },
+          3: { title: 'Memory', live: 'memory', icon: { symbol: 'memory-stick' }, action: { type: 'back' } },
+        } },
+      ],
+    };
+  }
+  const activity = { type: 'open', target: 'Activity Monitor' };
+  return {
+    version: 1, grid: { cols: 6, rows: 4 }, autoProfile: true, dials: ['volume', 'brightness'],
+    pages: [
+      { id: 'main', name: 'Main', keys: {
+        0: { title: 'Storage', live: 'storage', icon: { symbol: 'hard-drive' }, span: w2, action: { type: 'open', target: 'x-apple.systempreferences:com.apple.settings.Storage' } },
+        2: { title: 'Weather', live: 'weather', icon: { symbol: 'cloud-sun' }, span: w2, action: { type: 'open', target: 'Weather' } },
+        4: { title: 'System', live: 'system', icon: { symbol: 'gauge' }, span: w2, action: activity },
+        6: { title: 'Thermals', live: 'thermal', icon: { symbol: 'thermometer' }, span: w2, action: { type: 'fans', mode: 'next' }, hold: activity },
+        8: { title: 'Now', icon: { symbol: 'activity' }, action: { type: 'page', page: 'now' } },
+        18: { title: 'Prev', action: { type: 'media', key: 'previous' } },
+        19: { title: 'Play', action: { type: 'media', key: 'play' } },
+        20: { title: 'Next', action: { type: 'media', key: 'next' } },
+      } },
+      { id: 'zoom', name: 'Zoom', app: 'zoom.us', keys: {
+        0: { title: 'Back', action: { type: 'back' } },
+        1: { title: 'Mute', icon: { symbol: 'helm:meeting-mute' }, action: hotkey('a', 'cmd', 'shift') },
+        2: { title: 'Video', icon: { symbol: 'helm:meeting-video-off' }, action: hotkey('v', 'cmd', 'shift') },
+        3: { title: 'Share', icon: { symbol: 'screen-share' }, action: hotkey('s', 'cmd', 'shift') },
+        4: { title: 'Chat', icon: { symbol: 'message-circle' }, action: hotkey('h', 'cmd', 'shift') },
+        5: { title: 'Leave', icon: { symbol: 'phone-off' }, color: '#5c1f1f', action: hotkey('w', 'cmd') },
+      } },
+      { id: 'now', name: 'Now', keys: {
+        0: { title: 'Now Playing', live: 'nowplaying', action: { type: 'media', key: 'play' }, hold: { type: 'media', key: 'next' } },
+        1: { title: 'Clock', live: 'clock', action: { type: 'open', target: 'Calendar' } },
+        2: { title: 'CPU', live: 'cpu', icon: { symbol: 'cpu' }, action: activity },
+        3: { title: 'Memory', live: 'memory', icon: { symbol: 'memory-stick' }, action: activity },
+        4: { title: 'Battery', live: 'macbattery', icon: { symbol: 'zap' }, action: { type: 'open', target: 'x-apple.systempreferences:com.apple.Battery-Settings.extension' } },
+        6: { title: 'Back', action: { type: 'back' } },
+      } },
+    ],
+  };
+}
+
 export function loadDeck(file) {
-  if (!existsSync(file)) return saveDeck(file, defaultDeck());
+  if (!existsSync(file)) return saveDeck(file, starterDeck());
   return validateDeck(JSON.parse(readFileSync(file, 'utf8')));
 }
 
