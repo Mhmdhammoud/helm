@@ -255,7 +255,7 @@ export function makeFeatures({ exec = realExec, supportDir, deckFile, now = Date
     /** Every health stat, whatever the deck shows (GET /vitals, for the iPad's all-machines view). */
     async vitals() {
       const v = await sample(new Set(['cpu', 'memory', 'macbattery', 'storage', 'thermal']));
-      return { platform, ...v, load: Math.round(loadavg()[0] * 100) / 100, cores: cpus().length, uptime: Math.round(uptime()) };
+      return { platform, ...v, load: Math.round(loadavg()[0] * 100) / 100, cores: cpus().length, memTotal: totalmem(), uptime: Math.round(uptime()) };
     },
     /** Streams the current track's artwork PNG (GET /artwork). */
     artwork(res) {

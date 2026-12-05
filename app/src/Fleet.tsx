@@ -55,6 +55,18 @@ const diskUsed = (v?: Vitals | null) => {
   const d = v?.storage?.[0];
   return d ? Math.round((100 * (d.total - d.free)) / d.total) : null;
 };
+// RAM in binary units (a 16 GB Mac shows 16), disks in decimal like Finder and df -H.
+const GIB = 2 ** 30;
+const size = (n: number, unit: number) => (n >= 1000 * unit ? `${(n / (unit === GIB ? 2 ** 40 : 1e12)).toFixed(1)} TB` : `${Math.round(n / unit)} GB`);
+/** "8 cores", "12 / 16 GB", "212 / 494 GB": the whole numbers behind each percentage. */
+const totals = (v?: Vitals | null) => {
+  const d = v?.storage?.[0];
+  return {
+    cpu: v ? `${v.cores} cores` : undefined,
+    memory: v?.memTotal && v.memory != null ? `${size((v.memory / 100) * v.memTotal, GIB)} / ${size(v.memTotal, GIB)}` : undefined,
+    disk: d ? `${size(d.total - d.free, 1e9)} / ${size(d.total, 1e9)}` : undefined,
+  };
+};
 
 type ItemProps = { mac: Mac; h?: Health; current: boolean; onPress: () => void; onLongPress: () => void };
 
@@ -108,6 +120,7 @@ const Down = ({ h }: { h: Health }) => <Text style={st.err} numberOfLines={1}>{h
 
 function Row({ mac, h, current, onPress, onLongPress }: ItemProps) {
   const v = h?.v;
+  const t = totals(v);
   return (
     <Pressable onPress={onPress} onLongPress={onLongPress} delayLongPress={450} style={({ pressed }) => [st.row, current && st.current, pressed && st.pressed]}>
       <Dot h={h} />
@@ -117,10 +130,10 @@ function Row({ mac, h, current, onPress, onLongPress }: ItemProps) {
         {h?.error && <Down h={h} />}
       </View>
       <View style={[st.stats, h?.error && st.stale]}>
-        <Stat label="CPU" value={v?.cpu} unit="%" />
-        <Stat label="Memory" value={v?.memory} unit="%" />
-        <Stat label="Disk" value={diskUsed(v)} unit="%" />
-        <Stat label="Temp" value={v?.thermal?.cpu} unit="°" hot={80} />
+        <Stat label="CPU" value={v?.cpu} unit="%" detail={t.cpu} />
+        <Stat label="Memory" value={v?.memory} unit="%" detail={t.memory} />
+        <Stat label="Disk" value={diskUsed(v)} unit="%" detail={t.disk} />
+        <Stat label="Temp" value={v?.thermal?.cpu} unit="°" hot={80} small />
       </View>
     </Pressable>
   );
@@ -128,6 +141,7 @@ function Row({ mac, h, current, onPress, onLongPress }: ItemProps) {
 
 function Card({ mac, h, current, onPress, onLongPress }: ItemProps) {
   const v = h?.v;
+  const t = totals(v);
   const temp = v?.thermal?.cpu;
   return (
     <Pressable onPress={onPress} onLongPress={onLongPress} delayLongPress={450} style={({ pressed }) => [st.card, current && st.current, pressed && st.pressed]}>
@@ -140,29 +154,30 @@ function Card({ mac, h, current, onPress, onLongPress }: ItemProps) {
         {h?.error ? <Down h={h} /> : <Text style={st.sub}>{temp != null ? `${temp}°` : ' '}</Text>}
       </View>
       <View style={[st.bars, h?.error && st.stale]}>
-        <Bar label="CPU" value={v?.cpu} />
-        <Bar label="Memory" value={v?.memory} />
-        <Bar label="Disk" value={diskUsed(v)} />
+        <Bar label="CPU" value={v?.cpu} detail={t.cpu} />
+        <Bar label="Memory" value={v?.memory} detail={t.memory} />
+        <Bar label="Disk" value={diskUsed(v)} detail={t.disk} />
       </View>
     </Pressable>
   );
 }
 
-function Stat({ label, value, unit, hot = 90 }: { label: string; value?: number | null; unit: string; hot?: number }) {
+function Stat({ label, value, unit, detail, hot = 90, small }: { label: string; value?: number | null; unit: string; detail?: string; hot?: number; small?: boolean }) {
   return (
-    <View style={st.stat}>
+    <View style={[st.stat, small && st.statSmall]}>
       <Text style={[st.value, value != null && value >= hot && st.hot]}>{value == null ? '–' : `${value}${unit}`}</Text>
       <Text style={st.label}>{label.toUpperCase()}</Text>
+      <Text style={st.detail} numberOfLines={1}>{detail ?? ' '}</Text>
     </View>
   );
 }
 
-function Bar({ label, value }: { label: string; value?: number | null }) {
+function Bar({ label, value, detail }: { label: string; value?: number | null; detail?: string }) {
   const hot = (value ?? 0) >= 90;
   return (
     <View style={st.barBox}>
       <View style={st.between}>
-        <Text style={st.label}>{label.toUpperCase()}</Text>
+        <Text style={st.label} numberOfLines={1}>{label.toUpperCase()}{detail ? <Text style={st.detail}>{`  ${detail}`}</Text> : null}</Text>
         <Text style={[st.barValue, hot && st.hot]}>{value == null ? '–' : `${value}%`}</Text>
       </View>
       <View style={st.track}>
@@ -198,13 +213,15 @@ const st = StyleSheet.create({
   err: { color: C.danger, fontSize: 13, marginTop: 2 },
   stats: { flexDirection: 'row' },
   stale: { opacity: 0.35 },
-  stat: { width: 84, alignItems: 'flex-end' },
+  stat: { width: 124, alignItems: 'flex-end' },
+  statSmall: { width: 72 },
+  detail: { color: C.dim, fontSize: 12, fontWeight: '500', letterSpacing: 0, marginTop: 2, fontVariant: ['tabular-nums'] },
   value: { color: C.text, fontSize: 22, fontWeight: '600', fontVariant: ['tabular-nums'] },
   hot: { color: C.danger },
   label: { color: C.label, fontSize: 11, fontWeight: '600', letterSpacing: 0.6, marginTop: 1 },
   bars: { gap: 10 },
   barBox: { gap: 5 },
-  between: { flexDirection: 'row', justifyContent: 'space-between' },
+  between: { flexDirection: 'row', justifyContent: 'space-between', gap: 8 },
   barValue: { color: C.text, fontSize: 14, fontWeight: '600', fontVariant: ['tabular-nums'] },
   track: { height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.1)', overflow: 'hidden' },
   fill: { height: '100%', borderRadius: 2 },

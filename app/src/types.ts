@@ -95,6 +95,8 @@ export type Vitals = {
   thermal?: State['thermal'] | null;
   load: number;
   cores: number;
+  /** Bytes of RAM; missing from bridges older than this field. */
+  memTotal?: number;
   uptime: number;
 };
 

@@ -645,7 +645,7 @@ test('vitals: every health stat whatever the deck shows, token required', async 
   assert.equal(v.name, 'Mac mini');
   assert.equal(v.platform, 'darwin');
   assert.equal(v.memory, Math.round((100 * 16384 * 200000) / (await import('node:os')).totalmem()));
-  for (const k of ['cpu', 'load', 'cores', 'uptime']) assert.equal(typeof v[k], 'number', k);
+  for (const k of ['cpu', 'load', 'cores', 'memTotal', 'uptime']) assert.equal(typeof v[k], 'number', k);
   assert.ok(Array.isArray(v.storage));
   assert.ok('macBattery' in v);
 });
