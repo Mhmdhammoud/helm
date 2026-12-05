@@ -9,6 +9,7 @@ import { client, useLive, useMacs } from './src/api';
 import { Backdrop } from './src/Backdrop';
 import { DeckScreen } from './src/DeckScreen';
 import { alertsFor, Fleet, useHealth, watchFleet } from './src/Fleet';
+import { DialogHost } from './src/Dialog';
 import { Machine, RunAll } from './src/Machine';
 import { machineIcon } from './src/MachineEdit';
 import { HushPanel } from './src/HushPanel';
@@ -92,6 +93,7 @@ export default function App() {
       {screen}
       <Alerts macs={macs.macs} onOpen={openMachine} />
       <RunAll macs={macs.macs} visible={runAll} onClose={() => setRunAll(false)} />
+      <DialogHost />
       <Splash ready={macs.loaded && (!macs.current || !!deck || !!deckError)} />
     </GestureHandlerRootView>
   );

@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ActionSheetIOS, Alert, Keyboard, useWindowDimensions, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Keyboard, useWindowDimensions, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { dialog } from './Dialog';
 import Animated, { FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -184,33 +185,41 @@ export function DeckScreen({ api, deck, setDeck, state, error, macName, macIcon 
     return () => clearTimeout(t);
   }, [flash]);
 
-  const pageMenu = (id: string) => {
+  const pageMenu = async (id: string) => {
     const p = deck.pages.find(x => x.id === id)!;
-    const options = ['Rename', p.app ? `Unbind from ${p.app}` : 'Open with an app…',
-      p.kind === 'running' ? 'Use my own keys' : 'Show open apps', 'Delete page', 'Cancel'];
-    ActionSheetIOS.showActionSheetWithOptions({ options, destructiveButtonIndex: 3, cancelButtonIndex: 4, title: p.name }, i => {
-      const patch = (q: object) => setDeck({ ...deck, pages: deck.pages.map(x => (x.id === id ? { ...x, ...q } : x)) });
-      if (i === 0) Alert.prompt('Rename page', undefined, name => name?.trim() && patch({ name: name.trim() }), 'plain-text', p.name);
-      if (i === 1) {
-        if (p.app) patch({ app: undefined });
-        else Alert.prompt('Open this page with an app', `While this app is in front on the Mac, Helm shows "${p.name}". Use the app's name as the Mac shows it.`,
-          app => app?.trim() && patch({ app: app.trim() }), 'plain-text', state?.mac?.app ?? '');
+    const i = await dialog.menu({ title: p.name, options: [
+      { label: 'Rename' }, { label: p.app ? `Unbind from ${p.app}` : 'Open with an app…' },
+      { label: p.kind === 'running' ? 'Use my own keys' : 'Show open apps' }, { label: 'Delete page', destructive: true },
+    ] });
+    const patch = (q: object) => setDeck({ ...deck, pages: deck.pages.map(x => (x.id === id ? { ...x, ...q } : x)) });
+    if (i === 0) {
+      const name = await dialog.prompt({ title: 'Rename page', value: p.name });
+      if (name) patch({ name });
+    }
+    if (i === 1) {
+      if (p.app) patch({ app: undefined });
+      else {
+        const app = await dialog.prompt({ title: 'Open this page with an app', value: state?.mac?.app ?? '', action: 'Bind',
+          message: `While this app is in front on the Mac, Helm shows "${p.name}". Use the app's name as the Mac shows it.` });
+        if (app) patch({ app });
       }
-      if (i === 2) patch({ kind: p.kind === 'running' ? undefined : 'running' });
-      if (i === 3 && deck.pages.length > 1) {
-        setDeck({ ...deck, pages: deck.pages.filter(x => x.id !== id) });
-        setStack([deck.pages.find(x => x.id !== id)!.id]);
-      }
-    });
+    }
+    if (i === 2) patch({ kind: p.kind === 'running' ? undefined : 'running' });
+    if (i === 3 && deck.pages.length > 1) {
+      const n = Object.keys(p.keys ?? {}).length;
+      if (!(await dialog.confirm({ title: `Delete "${p.name}"?`, message: n ? `Its ${n} key${n > 1 ? 's go' : ' goes'} with it.` : undefined, action: 'Delete', destructive: true }))) return;
+      setDeck({ ...deck, pages: deck.pages.filter(x => x.id !== id) });
+      setStack([deck.pages.find(x => x.id !== id)!.id]);
+    }
   };
 
-  const addPage = () =>
-    Alert.prompt('New page', undefined, name => {
-      if (!name?.trim()) return;
-      const id = uid();
-      setDeck({ ...deck, pages: [...deck.pages, { id, name: name.trim(), keys: { 0: { title: 'Back', action: { type: 'back' } } } }] });
-      setStack(s => [...s, id]);
-    });
+  const addPage = async () => {
+    const name = await dialog.prompt({ title: 'New page', placeholder: 'Page name', action: 'Add' });
+    if (!name) return;
+    const id = uid();
+    setDeck({ ...deck, pages: [...deck.pages, { id, name, keys: { 0: { title: 'Back', action: { type: 'back' } } } }] });
+    setStack(s => [...s, id]);
+  };
 
   latest.current = {
     press,
@@ -277,14 +286,14 @@ export function DeckScreen({ api, deck, setDeck, state, error, macName, macIcon 
 
   const editTools = editing && (
             <Animated.View entering={FadeIn.duration(160)} exiting={FadeOut.duration(120)} style={st.topRight}>
-              <Pill symbol="square.grid.3x3" label={`${cols} × ${rows}`} onPress={() => {
+              <Pill symbol="square.grid.3x3" label={`${cols} × ${rows}`} onPress={async () => {
                 // A smaller grid hides keys past its last slot (they're kept), so say so before switching.
-                const options = [...GRIDS.map(g => {
+                const options = GRIDS.map(g => {
                   const hidden = Object.keys(page.keys).filter(i => +i >= g.cols * g.rows).length;
-                  return `${g.cols} × ${g.rows}${hidden ? ` (hides ${hidden} key${hidden > 1 ? 's' : ''})` : ''}`;
-                }), 'Cancel'];
-                ActionSheetIOS.showActionSheetWithOptions({ options, cancelButtonIndex: GRIDS.length, title: 'Grid size' },
-                  i => i < GRIDS.length && setDeck({ ...deck, grid: GRIDS[i] }));
+                  return { label: `${g.cols} × ${g.rows}${hidden ? ` (hides ${hidden} key${hidden > 1 ? 's' : ''})` : ''}` };
+                });
+                const i = await dialog.menu({ title: 'Grid size', options });
+                if (i != null) setDeck({ ...deck, grid: GRIDS[i] });
               }} />
               <Pill symbol={deck.autoProfile ? 'bolt.fill' : 'bolt.slash'} label={deck.autoProfile ? 'Follow apps' : 'Fixed page'}
                 onPress={() => setDeck({ ...deck, autoProfile: !deck.autoProfile })} />

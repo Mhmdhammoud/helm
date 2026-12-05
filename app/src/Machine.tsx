@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Svg, { Polyline } from 'react-native-svg';
 import { client } from './api';
+import { dialog, DialogHost } from './Dialog';
 import { ago, Bar, diskUsed, GIB, heat, size, totals, useHealth } from './Fleet';
 import { machineIcon } from './MachineEdit';
 import { Symbol } from './Symbol';
@@ -39,13 +40,28 @@ export function Machine({ mac, onBack, onDeck }: { mac: Mac; onBack: () => void;
     setOutput({ title, out });
     refresh();
   };
-  const power = (action: 'lock' | 'sleep' | 'restart') => {
-    const go = () => show(`${action[0].toUpperCase()}${action.slice(1)} ${mac.name}`, () => api.power(action));
-    if (action === 'lock') return go();
-    Alert.alert(`${action === 'sleep' ? 'Sleep' : 'Restart'} ${mac.name}?`, action === 'restart' ? 'Unsaved work there may be lost.' : undefined, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: action === 'sleep' ? 'Sleep' : 'Restart', style: 'destructive', onPress: go },
-    ]);
+  const POWER = {
+    lock: { label: 'Lock', message: 'Its screen locks; whatever is running keeps going.' },
+    sleep: { label: 'Sleep', message: 'It goes to sleep and drops off the network until something wakes it.' },
+    restart: { label: 'Restart', message: 'Apps there quit and unsaved work may be lost.' },
+  };
+  const power = async (action: keyof typeof POWER) => {
+    const { label, message } = POWER[action];
+    if (!(await dialog.confirm({ title: `${label} ${mac.name}?`, message, action: label, destructive: true }))) return;
+    show(`${label} ${mac.name}`, () => api.power(action));
+  };
+  /** Commands run as you, with your shell: worth a second look before they go. */
+  const runCommand = async (cmd: string) => {
+    if (!(await dialog.confirm({ title: `Run on ${mac.name}?`, detail: cmd, action: 'Run', destructive: true }))) return;
+    show(`$ ${cmd}`, () => api.shell(cmd));
+  };
+  const container = async (c: { id: string; name: string }, action: 'start' | 'stop' | 'restart') => {
+    const label = action[0].toUpperCase() + action.slice(1);
+    if (action !== 'start' && !(await dialog.confirm({
+      title: `${label} ${c.name}?`, action: label, destructive: true,
+      message: action === 'stop' ? 'Whatever it serves goes down until you start it again.' : 'It goes down for a moment while it restarts.',
+    }))) return;
+    show(`${label} ${c.name}`, () => api.dockerAction(c.id, action));
   };
 
   return (
@@ -97,7 +113,7 @@ export function Machine({ mac, onBack, onDeck }: { mac: Mac; onBack: () => void;
 
         <Section title="Run a command">
           <Prompt placeholder="e.g. df -h, git -C ~/project status, docker ps" action="Run" symbol="play"
-            onSubmit={cmd => show(`$ ${cmd}`, () => api.shell(cmd))} />
+            onSubmit={runCommand} />
         </Section>
 
         <Section title="Send text or a link">
@@ -118,8 +134,8 @@ export function Machine({ mac, onBack, onDeck }: { mac: Mac; onBack: () => void;
                     <Text style={st.itemTitle} numberOfLines={1}>{c.name}</Text>
                     <Text style={st.itemSub} numberOfLines={1}>{[c.image, c.status, c.memory, c.cpu != null && `${c.cpu}% CPU`].filter(Boolean).join('  ·  ')}</Text>
                   </View>
-                  <Mini symbol={up ? 'circle-stop' : 'play'} label={up ? 'Stop' : 'Start'} onPress={() => show(`${up ? 'Stop' : 'Start'} ${c.name}`, () => api.dockerAction(c.id, up ? 'stop' : 'start'))} />
-                  <Mini symbol="rotate-cw" label="Restart" onPress={() => show(`Restart ${c.name}`, () => api.dockerAction(c.id, 'restart'))} />
+                  <Mini symbol={up ? 'circle-stop' : 'play'} label={up ? 'Stop' : 'Start'} onPress={() => container(c, up ? 'stop' : 'start')} />
+                  <Mini symbol="rotate-cw" label="Restart" onPress={() => container(c, 'restart')} />
                   <Mini symbol="scroll-text" label="Logs" onPress={() => show(`${c.name} logs`, () => api.dockerAction(c.id, 'logs'))} />
                 </View>
               );
@@ -152,7 +168,9 @@ const STATE_COLOR = { working: 'rgba(95,208,138,0.22)', waiting: 'rgba(240,160,7
 export function RunAll({ macs, visible, onClose }: { macs: Mac[]; visible: boolean; onClose: () => void }) {
   const [results, setResults] = useState<Record<string, Output | null>>({});
   const [command, setCommand] = useState('');
-  const run = (cmd: string) => {
+  const run = async (cmd: string) => {
+    if (!(await dialog.confirm({ title: `Run on all ${macs.length} machines?`, detail: cmd, action: 'Run everywhere', destructive: true,
+      message: macs.map(m => m.name).join(', ') }))) return;
     setCommand(cmd);
     setResults(Object.fromEntries(macs.map(m => [m.host, null])));
     for (const m of macs) {
@@ -188,6 +206,7 @@ export function RunAll({ macs, visible, onClose }: { macs: Mac[]; visible: boole
             {!Object.keys(results).length && <Text style={st.muted}>{command ? '' : 'Runs in each machine\'s login shell, in parallel.'}</Text>}
           </ScrollView>
         </View>
+        <DialogHost />
       </View>
     </Modal>
   );

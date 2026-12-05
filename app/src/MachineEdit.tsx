@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Alert, type AlertButton, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { dialog } from './Dialog';
 import { macSymbol } from './Pairing';
 import { Symbol } from './Symbol';
 import type { Mac } from './types';
@@ -16,12 +17,14 @@ const ICONS = ['laptop', 'monitor', 'helm:mac-mini', 'pc-case', 'server', 'cloud
 /** Long-press menu for a paired machine: rename it, change its icon, plus any extra buttons (Forget). */
 export function useMachineEdit(onEdit: (host: string, patch: MachinePatch) => void) {
   const [picking, setPicking] = useState<Mac | null>(null);
-  const open = (m: Mac, more: AlertButton[] = []) => Alert.alert(m.name, undefined, [
-    { text: 'Rename', onPress: () => Alert.prompt('Rename', undefined, name => { if (name?.trim()) onEdit(m.host, { name: name.trim() }); }, 'plain-text', m.name) },
-    { text: 'Change icon', onPress: () => setPicking(m) },
-    ...more,
-    { text: 'Cancel', style: 'cancel' },
-  ]);
+  const open = async (m: Mac, more: { label: string; destructive?: boolean; onPress: () => void }[] = []) => {
+    const i = await dialog.menu({ title: m.name, options: [{ label: 'Rename' }, { label: 'Change icon' }, ...more] });
+    if (i === 0) {
+      const name = await dialog.prompt({ title: 'Rename', value: m.name, message: 'Only on this iPad; the machine itself keeps its name.' });
+      if (name) onEdit(m.host, { name });
+    } else if (i === 1) setPicking(m);
+    else if (i != null) more[i - 2].onPress();
+  };
   const pick = (icon?: string) => { if (picking) onEdit(picking.host, { icon }); setPicking(null); };
   const picker = (
     <Modal visible={!!picking} transparent animationType="fade" supportedOrientations={['landscape', 'portrait']} onRequestClose={() => setPicking(null)}>

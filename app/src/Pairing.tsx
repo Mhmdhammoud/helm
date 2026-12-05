@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Image, useWindowDimensions, ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, useWindowDimensions, ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -10,6 +10,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { browse, pairFinish, pairStart, tailnet } from './api';
+import { dialog } from './Dialog';
 import { machineIcon, type MachinePatch, useMachineEdit } from './MachineEdit';
 import { Backdrop } from './Backdrop';
 import { PairingGlow } from './PairingGlow';
@@ -80,17 +81,16 @@ export function Pairing({ macs, onPaired, onSelect, onForget, onEdit, onClose }:
     }
   };
 
-  const manual = () =>
-    Alert.prompt('Add a Mac by address', 'Its hostname or IP, e.g. Mac-mini.local', host =>
-      host?.trim() && start({ name: host.trim(), host: host.trim(), port: 7733 }));
+  const manual = async () => {
+    const host = await dialog.prompt({ title: 'Add a machine by address', message: 'Its hostname or IP, e.g. Mac-mini.local or homestation.your-tailnet.ts.net', placeholder: 'hostname or IP', action: 'Add' });
+    if (host) start({ name: host, host, port: 7733 });
+  };
 
   const edit = useMachineEdit(onEdit);
-  const forget = (m: Mac) =>
-    Alert.alert(`Forget ${m.name}?`, 'You will need to pair again.', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Forget', style: 'destructive', onPress: () => onForget(m.host) },
-    ]);
-  const manage = (m: Mac) => edit.open(m, [{ text: 'Forget', style: 'destructive', onPress: () => forget(m) }]);
+  const forget = async (m: Mac) => {
+    if (await dialog.confirm({ title: `Forget ${m.name}?`, message: 'You will need to pair again.', action: 'Forget', destructive: true })) onForget(m.host);
+  };
+  const manage = (m: Mac) => edit.open(m, [{ label: 'Forget', destructive: true, onPress: () => forget(m) }]);
 
   const paired = new Set(macs.flatMap(m => [m.host, m.id, m.name]));
   const unpaired = found.filter(f => !paired.has(f.host) && !(f.id && paired.has(f.id)) && !paired.has(f.name));
