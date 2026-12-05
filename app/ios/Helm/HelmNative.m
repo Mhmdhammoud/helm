@@ -5,6 +5,7 @@ RCT_EXTERN_METHOD(browse:(nonnull NSNumber *)timeoutMs resolve:(RCTPromiseResolv
 RCT_EXTERN_METHOD(load:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(save:(NSString *)json resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(setClipboard:(NSString *)text)
+RCT_EXTERN_METHOD(download:(NSString *)url token:(NSString *)token resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)
 @end
 
 #import <React/RCTViewManager.h>

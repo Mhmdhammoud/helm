@@ -106,6 +106,7 @@ export type Mac = { name: string; host: string; port: number; token: string; id?
 
 /** What a command printed, failing or not. */
 export type Output = { ok: boolean; code: number; output: string };
+export type RecentFile = { name: string; path: string; folder: string; size: number; mtime: number };
 export type LoadPoint = { t: number; cpu: number | null; memory: number | null };
 export type Container = { id: string; name: string; image: string; state: string; status: string; cpu: number | null; memory: string | null };
 export type DockerInfo = { available: boolean; error?: string; containers: Container[] };

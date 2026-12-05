@@ -53,6 +53,29 @@ class HelmNative: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
   @objc func setClipboard(_ text: String) {
     DispatchQueue.main.async { UIPasteboard.general.string = text }
   }
+
+  /// Downloads a file from a bridge into a temporary folder, keeping its name, for the share sheet.
+  @objc func download(_ url: String, token: String, resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock) {
+    guard let u = URL(string: url) else { return reject("url", "Bad address", nil) }
+    var req = URLRequest(url: u, timeoutInterval: 120)
+    req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    URLSession.shared.downloadTask(with: req) { tmp, response, error in
+      guard let tmp, let http = response as? HTTPURLResponse else { return reject("download", error?.localizedDescription ?? "No answer", nil) }
+      guard http.statusCode == 200 else {
+        let body = (try? Data(contentsOf: tmp)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        return reject("download", body?["error"] as? String ?? "HTTP \(http.statusCode)", nil)
+      }
+      let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      let dest = dir.appendingPathComponent(response?.suggestedFilename ?? u.lastPathComponent)
+      do {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: tmp, to: dest)
+        resolve(dest.absoluteString)
+      } catch {
+        reject("download", error.localizedDescription, nil)
+      }
+    }.resume()
+  }
 }
 
 /// SF Symbol image view for keys. `bounce` replays the symbol's bounce effect whenever it changes.

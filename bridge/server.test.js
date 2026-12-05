@@ -736,3 +736,28 @@ test('ops: shell output even on failure, docker parsing and actions, power, T3 t
       ('2', 1, 'completed', '2026-11-01', '2026-11-01'), ('3', 1, 'failed', '2026-12-05T09:00', '2026-12-05T10:00'), ('4', 1, 'running', '2026-12-05', NULL);`);
   assert.deepEqual(t3Threads(db, '2026-12-05T00:00').map(t => [t.title, t.state, t.project]), [['Fleet view', 'working', 'helm'], ['Yesterday', 'error', 'helm']]);
 });
+
+test('files: recent files from Downloads and Desktop, downloads only from inside the home folder', async () => {
+  const { makeOps } = await import('./ops.js');
+  const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, utimesSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const home = mkdtempSync(join(tmpdir(), 'helm-home-'));
+  mkdirSync(join(home, 'Downloads'));
+  mkdirSync(join(home, 'Desktop'));
+  writeFileSync(join(home, 'Downloads/old.zip'), 'old');
+  utimesSync(join(home, 'Downloads/old.zip'), 1, 1);
+  writeFileSync(join(home, 'Desktop/shot.png'), 'png!');
+  writeFileSync(join(home, 'Desktop/.DS_Store'), '');
+  symlinkSync('/etc/hosts', join(home, 'Desktop/escape'));
+  const ops = makeOps({ exec: async () => '', runner: {}, platform: 'linux', home });
+  const names = ops.recentFiles().map(f => f.name);
+  assert.ok(names.includes('shot.png') && names.indexOf('shot.png') < names.indexOf('old.zip'), names.join());
+  assert.ok(!names.some(n => n.startsWith('.')));
+  assert.equal(ops.file('~/Desktop/shot.png').size, 4);
+  assert.equal(ops.file('Desktop/shot.png').name, 'shot.png');
+  assert.throws(() => ops.file('~/Desktop/escape'), /only files in the home folder/);
+  assert.throws(() => ops.file('/etc/hosts'), /only files in the home folder/);
+  assert.throws(() => ops.file('~/../../../../../../../../../etc/hosts'), /only files in the home folder/);
+  assert.throws(() => ops.file('~/Desktop'), /not a file/);
+  assert.throws(() => ops.file('~/nope'), /no such file/);
+});

@@ -2,9 +2,9 @@
 // T3 Code threads, GPU, sending text, and an hour of CPU/memory history. Same `exec(cmd, args, timeout)`
 // as everything else, so tests can fake it.
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
 import { BadRequest } from './deck.js';
 
 const MAX_OUTPUT = 20_000;
@@ -156,6 +156,53 @@ export function makeOps({ exec, runner, platform = process.platform, home = home
       } finally {
         db.close();
       }
+    },
+
+    /** What's on this machine's clipboard, as text. */
+    async clipboard() {
+      const tools = mac ? [['pbpaste', []]] : [['xclip', ['-o', '-selection', 'clipboard']], ['wl-paste', ['--no-newline']]];
+      let last;
+      for (const [cmd, args] of tools) {
+        try {
+          return { ok: true, code: 0, output: clip(await exec(cmd, args, 4000)) };
+        } catch (e) {
+          last = e;
+        }
+      }
+      return { ok: false, code: 1, output: last?.code === 'ENOENT' ? 'Install xclip (or wl-clipboard) to read the clipboard here.' : 'The clipboard is empty or holds no text.' };
+    },
+
+    /** The newest files in Downloads, Desktop and the screenshots folder. */
+    recentFiles() {
+      const dirs = ['Downloads', 'Desktop', 'Pictures/Screenshots', 'Pictures'];
+      const files = dirs.flatMap(d => {
+        const dir = join(home, d);
+        let names;
+        try { names = readdirSync(dir); } catch { return []; }
+        return names.filter(n => !n.startsWith('.')).flatMap(n => {
+          try {
+            const s = statSync(join(dir, n));
+            return s.isFile() ? [{ name: n, path: join(dir, n), folder: d, size: s.size, mtime: s.mtimeMs }] : [];
+          } catch { return []; }
+        });
+      });
+      return files.sort((a, b) => b.mtime - a.mtime).slice(0, 30);
+    },
+
+    /** A file in the home folder, for downloading: its real path, name and size. `~` works. */
+    file(path) {
+      if (typeof path !== 'string' || !path.trim()) throw new BadRequest('path is required');
+      let real;
+      try {
+        real = realpathSync(resolve(home, path.trim().replace(/^~(?=$|\/)/, home)));
+      } catch {
+        throw new BadRequest(`no such file: ${path}`);
+      }
+      const root = realpathSync(home);
+      if (real !== root && !real.startsWith(root + sep)) throw new BadRequest('only files in the home folder');
+      const s = statSync(real);
+      if (!s.isFile()) throw new BadRequest(`not a file: ${path}`);
+      return { path: real, name: basename(real), size: s.size };
     },
 
     /** Text from the iPad: onto the clipboard, or opened when it's a link and `open` is set. */

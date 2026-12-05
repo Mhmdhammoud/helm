@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Modal, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import Svg, { Polyline } from 'react-native-svg';
 import { client, copyText } from './api';
 import { dialog, DialogHost } from './Dialog';
 import { ago, Bar, diskUsed, GIB, heat, size, totals, useHealth } from './Fleet';
 import { machineIcon } from './MachineEdit';
 import { Symbol } from './Symbol';
-import type { AgentThread, DockerInfo, LoadPoint, Mac, Output } from './types';
+import type { AgentThread, DockerInfo, LoadPoint, Mac, Output, RecentFile } from './types';
 import { C } from './theme';
 
 const MONO = 'Menlo';
@@ -21,11 +21,14 @@ export function Machine({ mac, onBack, onDeck }: { mac: Mac; onBack: () => void;
   const [docker, setDocker] = useState<DockerInfo | null>(null);
   const [agents, setAgents] = useState<AgentThread[] | null>(null);
   const [output, setOutput] = useState<{ title: string; out: Output | null } | null>(null);
+  const [files, setFiles] = useState<RecentFile[] | null>(null);
+  const [fetching, setFetching] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
     api.history().then(setHistory, () => {});
     api.docker().then(setDocker, () => setDocker({ available: false, error: 'Update its bridge', containers: [] }));
     api.agents().then(a => setAgents(a.threads), () => setAgents([]));
+    api.files().then(setFiles, () => setFiles([]));
   }, [mac.host]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     refresh();
@@ -40,6 +43,22 @@ export function Machine({ mac, onBack, onDeck }: { mac: Mac; onBack: () => void;
     setOutput({ title, out });
     refresh();
   };
+  /** Brings a file over and opens the share sheet: save to Files, AirDrop, open in an app. */
+  const grab = async (path: string) => {
+    setFetching(path);
+    try {
+      await Share.share({ url: await api.download(path) });
+    } catch (e: any) {
+      await dialog.confirm({ title: 'Couldn\'t get the file', message: e.message ?? String(e), action: 'OK' });
+    } finally {
+      setFetching(null);
+    }
+  };
+  const pullClipboard = () => show(`${mac.name}'s clipboard, now on this iPad`, async () => {
+    const out = await api.clipboard();
+    if (out.ok) copyText(out.output);
+    return out;
+  });
   const POWER = {
     lock: { label: 'Lock', message: 'Its screen locks; whatever is running keeps going.' },
     sleep: { label: 'Sleep', message: 'It goes to sleep and drops off the network until something wakes it.' },
@@ -116,10 +135,28 @@ export function Machine({ mac, onBack, onDeck }: { mac: Mac; onBack: () => void;
             onSubmit={runCommand} />
         </Section>
 
-        <Section title="Send text or a link">
+        <Section title="Clipboard and links">
           <Prompt placeholder="Text for its clipboard, or a link to open there" action="Copy" symbol="clipboard-copy"
             second={{ action: 'Open', symbol: 'external-link', onSubmit: text => show(`Open on ${mac.name}`, () => api.send(text, true)) }}
             onSubmit={text => show(`Copy to ${mac.name}`, () => api.send(text))} />
+          <View style={st.buttons}>
+            <Button symbol="clipboard-paste" label="Get its clipboard" onPress={pullClipboard} />
+          </View>
+        </Section>
+
+        <Section title="Files" right="Downloads, Desktop, screenshots">
+          <Prompt placeholder="Any file by path, e.g. ~/logs/app.log" action="Get" symbol="download" onSubmit={grab} />
+          {!files ? <ActivityIndicator color={C.silver} /> : !files.length ? <Text style={st.muted}>Nothing recent.</Text>
+            : files.slice(0, 12).map(f => (
+              <Pressable key={f.path} onPress={() => grab(f.path)} style={({ pressed }) => [st.item, pressed && st.pressed]}>
+                <Symbol name={/\.(png|jpe?g|heic|gif|webp)$/i.test(f.name) ? 'image' : 'file'} size={18} weight="medium" color={C.secondary} />
+                <View style={st.flex}>
+                  <Text style={st.itemTitle} numberOfLines={1}>{f.name}</Text>
+                  <Text style={st.itemSub} numberOfLines={1}>{f.folder}  ·  {bytes(f.size)}  ·  {when(f.mtime)}</Text>
+                </View>
+                {fetching === f.path ? <ActivityIndicator size="small" color={C.silver} /> : <Symbol name="download" size={18} weight="medium" color={C.secondary} />}
+              </Pressable>
+            ))}
         </Section>
 
         <Section title="Docker" right={docker && docker.available ? `${docker.containers.filter(c => c.state === 'running').length} of ${docker.containers.length} running` : undefined}>
@@ -163,6 +200,9 @@ export function Machine({ mac, onBack, onDeck }: { mac: Mac; onBack: () => void;
 
 const STATE_LABEL = { working: 'Working', waiting: 'Needs you', done: 'Done', error: 'Failed' };
 const STATE_COLOR = { working: 'rgba(95,208,138,0.22)', waiting: 'rgba(240,160,75,0.3)', done: 'rgba(255,255,255,0.08)', error: 'rgba(239,95,95,0.28)' };
+
+const bytes = (n: number) => (n < 1e3 ? `${n} B` : n < 1e6 ? `${Math.round(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(1)} GB`);
+const when = (ms: number) => (Date.now() - ms < 86_400_000 ? ago(ms) : new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }));
 
 const COMMON = ['uptime', 'df -h', 'docker ps', 'helm-bridge update', 'docker system df'];
 

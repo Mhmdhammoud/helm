@@ -306,6 +306,8 @@ export function serve({
     'POST /power': async req => ops.power((await readBody(req)).action),
     'GET /agents': () => ops.agents(),
     'POST /send': async req => ops.send(await readBody(req)),
+    'GET /clipboard': () => ops.clipboard(),
+    'GET /files': () => ops.recentFiles(),
     'GET /apps': () => listApps(),
     'GET /shortcuts': async () => (mac ? (await exec('shortcuts', ['list'])).split('\n').filter(Boolean) : []),
     'GET /running': () => features.running(),
@@ -323,6 +325,11 @@ export function serve({
         return createReadStream(file).pipe(res);
       }
       if (req.method === 'GET' && url.pathname === '/artwork') return features.artwork(res);
+      if (req.method === 'GET' && url.pathname === '/file') {
+        const f = ops.file(url.searchParams.get('path'));
+        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': f.size, 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}` });
+        return createReadStream(f.path).pipe(res);
+      }
       const route = routes[`${req.method} ${url.pathname}`];
       if (!route) return send(res, 404, { error: 'not found' });
       send(res, 200, await route(req));
