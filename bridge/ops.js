@@ -198,7 +198,7 @@ export function makeOps({ exec, runner, platform = process.platform, home = home
         exec('ps', ['-A', '-o', `pid=,ppid=,${user},pcpu=,pmem=,rss=,etime=,comm=`], 10_000),
         exec('ps', ['-A', '-o', 'pid=,args='], 10_000).catch(() => ''),
       ]);
-      const list = parsePs(stats, args);
+      const list = parsePs(stats, args).filter(p => p.ppid !== process.pid); // not our own ps calls
       if (!mac && existsSync('/proc/self/stat')) {
         // CPU since the last look (the iPad polls every few seconds), or over half a second for a first look.
         if (!lastTicks || now() - lastTicks.at > 10_000) { lastTicks = { at: now(), ticks: procTicks() }; await sleep(500); }
