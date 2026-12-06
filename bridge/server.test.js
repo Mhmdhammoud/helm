@@ -11,7 +11,7 @@ import { cpuLoad, macBattery, memoryUsed } from './features.js';
 import { dataMounts, linuxBattery, linuxThermal, meminfoUsed } from './linux.js';
 import { defaultDeck, saveDeck, starterDeck, validateDeck } from './deck.js';
 import { makeOsa } from './runner.js';
-import { serve } from './server.js';
+import { serve, trimLog } from './server.js';
 
 function harness() {
   const calls = [];
@@ -393,6 +393,7 @@ function live(t, base, token) {
 test('live push: initial state, changes only, key press echo, heartbeat', async t => {
   const { h, run, base, token } = await start(t, { pollMs: 20, heartbeatMs: 40 });
   const { next } = live(t, base, token());
+  assert.deepEqual(await next(() => true), { t: 'hb' }, 'answered before the first (possibly slow) read');
   const first = await next(() => true);
   assert.equal(first.t, 'state');
   assert.deepEqual(first.state.mac, { volume: 44, muted: false, micMuted: false, app: 'zoom.us', dimmable: false });
@@ -777,4 +778,19 @@ test('processes: ps lines with spaces in names, and kill refuses bad or protecte
   assert.throws(() => ops.kill({ pid: process.pid }), /bridge itself/);
   assert.throws(() => ops.kill({ pid: 99999, signal: 'HUP' }), /TERM or KILL/);
   assert.equal((await ops.kill({ pid: 2 ** 22 + 7 })).output, 'It has already exited.');
+});
+
+test('bridge.log is cut to its newest whole lines once it passes 1 MB', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-log-'));
+  const file = join(dir, 'bridge.log');
+  trimLog(file); // missing: no-op
+  writeFileSync(file, 'small\n');
+  trimLog(file);
+  assert.equal(readFileSync(file, 'utf8'), 'small\n');
+  writeFileSync(file, Array.from({ length: 150000 }, (_, i) => `line ${i}`).join('\n') + '\n');
+  trimLog(file);
+  const kept = readFileSync(file, 'utf8');
+  assert.ok(kept.length <= 256 << 10 && kept.length > 200 << 10);
+  assert.match(kept, /^line \d+\n/);
+  assert.ok(kept.endsWith('line 149999\n'));
 });
