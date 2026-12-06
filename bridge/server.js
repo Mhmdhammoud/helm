@@ -274,8 +274,9 @@ export function serve({
     const beat = setInterval(() => {
       for (const c of clients) {
         if (!authed(c.auth)) { c.why = 'unpaired'; c.end(closeFrame(4001, 'unauthorized')); clients.delete(c); continue; }
-        if (!c.alive) { c.why = 'no reply to ping'; c.destroy(); clients.delete(c); continue; } // no pong since the last beat
-        c.alive = false;
+        // Allow two silent beats (10-15s), in line with the app's 12s watchdog: one late pong over a dozing
+        // Wi-Fi link shouldn't cost a reconnect.
+        if (++c.missed > 2) { c.why = 'no reply to ping'; c.destroy(); clients.delete(c); continue; }
         c.write(frame(9));
         c.write(frame(1, '{"t":"hb"}'));
       }
@@ -360,7 +361,7 @@ export function serve({
     const accept = createHash('sha1').update(key + WS_GUID).digest('base64');
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     socket.setNoDelay(true);
-    Object.assign(socket, { auth: req.headers.authorization, alive: true, why: 'connection lost' });
+    Object.assign(socket, { auth: req.headers.authorization, missed: 0, why: 'connection lost' });
     // Answer at once: the first read below can take seconds on a cold or busy machine, and the app gives up on a
     // silent connection after 4s; any message moves it to its 12s heartbeat watchdog.
     socket.write(frame(1, '{"t":"hb"}'));
@@ -370,15 +371,22 @@ export function serve({
     // Client frames carry nothing we need: any bytes (pong, text) prove it's alive, a close frame ends it.
     let buf = Buffer.alloc(0);
     socket.on('data', b => {
-      socket.alive = true;
+      socket.missed = 0;
       buf = Buffer.concat([buf, b]);
       while (buf.length >= 2) {
         let len = buf[1] & 0x7f, at = 2;
         if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); at = 4; }
         if (len === 127) return socket.destroy(); // nothing we accept is that big
-        at += buf[1] & 0x80 ? 4 : 0; // mask key
+        const masked = buf[1] & 0x80;
+        at += masked ? 4 : 0; // mask key
         if (buf.length < at + len) return;
-        if ((buf[0] & 0x0f) === 8) { socket.why = 'closed by the iPad'; return socket.end(frame(8)); }
+        if ((buf[0] & 0x0f) === 8) { // close: a 2-byte code, then the app's reason
+          const body = Buffer.from(buf.subarray(at, at + len));
+          if (masked) body.forEach((b, i) => { body[i] = b ^ buf[at - 4 + (i % 4)]; });
+          const reason = body.subarray(2).toString();
+          socket.why = `closed by the iPad${reason ? `: ${reason}` : ''}`;
+          return socket.end(frame(8));
+        }
         buf = buf.subarray(at + len);
       }
     });

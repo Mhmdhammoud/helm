@@ -183,17 +183,18 @@ export function useLive(api: Client | null) {
     };
     const unpaired = () => { report('unauthorized', UNPAIRED); stopped = true; };
 
-    const hangUp = () => {
+    // The reason ends up in the bridge's log, so a disconnect there says why the app let go.
+    const hangUp = (why = 'closed') => {
       clearTimeout(stale);
       if (!ws) return;
       const sock = ws;
       ws = null;
       sock.onopen = sock.onmessage = sock.onclose = sock.onerror = null;
-      sock.close();
+      sock.close(1000, why.slice(0, 120)); // a close reason is capped at 123 bytes
     };
 
     const failed = async (why: string) => {
-      hangUp();
+      hangUp(why);
       if (stopped) return;
       fails++;
       // Plain HTTP tells "unpaired" from "unreachable" (an upgrade refusal hides the status), and keeps state fresh.
@@ -215,7 +216,7 @@ export function useLive(api: Client | null) {
 
     function connect() {
       if (stopped) return;
-      hangUp();
+      hangUp('reconnecting');
       // RN's WebSocket takes headers as a third argument (not in the browser API).
       const sock = new (WebSocket as any)(`ws://${m.host}:${m.port}/live`, null, { headers: { authorization: `Bearer ${m.token}` } }) as WebSocket;
       ws = sock;
@@ -239,7 +240,7 @@ export function useLive(api: Client | null) {
     connect();
     const sub = AppState.addEventListener('change', s => {
       if (stopped) return;
-      if (s === 'background') { clearTimeout(retry); hangUp(); liveRef.current = false; return; }
+      if (s === 'background') { clearTimeout(retry); hangUp('in the background'); liveRef.current = false; return; }
       // iOS suspends sockets in the background; on return reconnect unless the link is provably alive.
       if (s === 'active' && (!ws || Date.now() - lastMsg > 6000)) {
         fails = 0;

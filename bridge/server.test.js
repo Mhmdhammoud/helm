@@ -1,6 +1,7 @@
 // Drives the bridge over HTTP with a recording `exec`, so nothing runs on the Mac.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { connect } from 'node:net';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -421,6 +422,31 @@ test('live push: token required, and dropped when the iPad is unpaired', async t
   await next(m => m.t === 'state');
   writeFileSync(join(dir, 'tokens.json'), '{}'); // node server.js --unpair-all
   assert.equal((await next(m => m.closed)).closed, 4001);
+});
+
+test('live push: the app\'s close reason is logged; a silent iPad gets two beats of grace', async t => {
+  const logs = [];
+  const { base, token } = await start(t, { heartbeatMs: 30, log: m => logs.push(m) });
+  const { ws, next } = live(t, base, token());
+  await next(m => m.t === 'state');
+  ws.close(1000, 'in the background');
+  await next(m => m.closed);
+  // The server logs on its own 'close', which can land just after the client's.
+  const dropped = async () => {
+    for (let i = 0; i < 50 && !logs.at(-1).includes('disconnected'); i++) await new Promise(r => setTimeout(r, 10));
+    return logs.at(-1);
+  };
+  assert.match(await dropped(), /\(closed by the iPad: in the background\)$/);
+
+  // A raw client that never answers a ping.
+  const sock = connect(new URL(base).port, '127.0.0.1');
+  t.after(() => sock.destroy());
+  sock.write(`GET /live HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer ${token()}\r\n\r\n`);
+  sock.resume();
+  const t0 = Date.now();
+  await new Promise(r => sock.on('close', r));
+  assert.ok(Date.now() - t0 >= 60, `dropped after ${Date.now() - t0}ms, before two missed beats`);
+  assert.match(await dropped(), /\(no reply to ping\)$/);
 });
 
 test('run answers before a slow action finishes; bridge id survives a restart', async t => {
