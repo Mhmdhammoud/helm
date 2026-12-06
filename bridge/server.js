@@ -68,6 +68,18 @@ function bridgeId(supportDir) {
   return id;
 }
 
+const stamped = msg => console.log(`${new Date().toISOString()} ${msg}`);
+// launchd and systemd append stdout to bridge.log forever; keep its newest 256 KB once it passes 1 MB. Both open
+// it in append mode, so rewriting it in place is safe: their next write lands at the new end.
+const LOG_MAX = 1 << 20, LOG_KEEP = 256 << 10;
+export function trimLog(file) {
+  try {
+    if (statSync(file).size <= LOG_MAX) return;
+    const tail = readFileSync(file).subarray(-LOG_KEEP);
+    writeFileSync(file, tail.subarray(tail.indexOf(10) + 1)); // from the first whole line
+  } catch {} // no log yet (run by hand)
+}
+
 // Minimal RFC 6455 server side: handshake plus unmasked frames out (1 text, 8 close, 9 ping).
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 function frame(op, data = '') {
@@ -106,6 +118,7 @@ export function serve({
   port = PORT, exec = realExec, hushState = HUSH_STATE, supportDir = SUPPORT, name = 'Mac',
   pollMs = 1000, heartbeatMs = 5000, runWaitMs = 250, watch = true, now = Date.now, notifier = process.env.HELM_NOTIFIER, fetch = globalThis.fetch,
   platform = process.platform, host = '0.0.0.0', dialog = platform === 'darwin', home = homedir(), history = exec === realExec,
+  log = exec === realExec ? stamped : () => {},
 } = {}) {
   const mac = platform === 'darwin';
   const deckFile = join(supportDir, 'deck.json');
@@ -260,8 +273,8 @@ export function serve({
     const stopWatch = watch && mac && watchVolume(v => { newest.mac = ++seq; publish('mac', { ...snapshot.mac, ...v }); });
     const beat = setInterval(() => {
       for (const c of clients) {
-        if (!authed(c.auth)) { c.end(closeFrame(4001, 'unauthorized')); clients.delete(c); continue; }
-        if (!c.alive) { c.destroy(); clients.delete(c); continue; } // no pong since the last beat
+        if (!authed(c.auth)) { c.why = 'unpaired'; c.end(closeFrame(4001, 'unauthorized')); clients.delete(c); continue; }
+        if (!c.alive) { c.why = 'no reply to ping'; c.destroy(); clients.delete(c); continue; } // no pong since the last beat
         c.alive = false;
         c.write(frame(9));
         c.write(frame(1, '{"t":"hb"}'));
@@ -347,7 +360,13 @@ export function serve({
     const accept = createHash('sha1').update(key + WS_GUID).digest('base64');
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     socket.setNoDelay(true);
-    Object.assign(socket, { auth: req.headers.authorization, alive: true });
+    Object.assign(socket, { auth: req.headers.authorization, alive: true, why: 'connection lost' });
+    // Answer at once: the first read below can take seconds on a cold or busy machine, and the app gives up on a
+    // silent connection after 4s; any message moves it to its 12s heartbeat watchdog.
+    socket.write(frame(1, '{"t":"hb"}'));
+    const who = req.socket.remoteAddress?.replace(/^::ffff:/, '');
+    const since = Date.now();
+    log(`live: ${who} connected`);
     // Client frames carry nothing we need: any bytes (pong, text) prove it's alive, a close frame ends it.
     let buf = Buffer.alloc(0);
     socket.on('data', b => {
@@ -359,12 +378,12 @@ export function serve({
         if (len === 127) return socket.destroy(); // nothing we accept is that big
         at += buf[1] & 0x80 ? 4 : 0; // mask key
         if (buf.length < at + len) return;
-        if ((buf[0] & 0x0f) === 8) return socket.end(frame(8));
+        if ((buf[0] & 0x0f) === 8) { socket.why = 'closed by the iPad'; return socket.end(frame(8)); }
         buf = buf.subarray(at + len);
       }
     });
-    socket.on('close', () => clients.delete(socket));
-    socket.on('error', () => socket.destroy());
+    socket.on('close', () => { clients.delete(socket); log(`live: ${who} disconnected after ${Math.round((Date.now() - since) / 1000)}s (${socket.why})`); });
+    socket.on('error', e => { socket.why = `error: ${e.code ?? e.message}`; socket.destroy(); });
     await refresh();
     if (socket.destroyed) return;
     socket.write(frame(1, JSON.stringify({ t: 'state', state: snapshot })));
@@ -556,5 +575,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.on('exit', () => ad.kill());
     for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));
     console.log(`helm bridge "${name}" on ${host}:${PORT}`);
+    const logFile = join(SUPPORT, 'bridge.log');
+    trimLog(logFile);
+    setInterval(trimLog, 10 * 60_000, logFile).unref();
   }
 }
