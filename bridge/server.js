@@ -542,9 +542,14 @@ async function update() {
     await realExec('sh', ['-c', 'curl -fsSL "$1" | tar -xz -C "$2" --strip-components=2 helm-master/bridge', 'sh', REPO_TARBALL, dir]);
     console.log(`Updated ${dir} from GitHub.`);
   }
-  await (LINUX ? realExec('systemctl', ['--user', 'restart', 'helm-bridge'])
-    : realExec('launchctl', ['kickstart', '-k', `gui/${process.getuid()}/app.helm.bridge`])).catch(() => console.log('Not installed as a service; restart it yourself.'));
-  console.log('Helm bridge restarted.');
+  const job = `gui/${process.getuid()}/app.helm.bridge`;
+  const installed = await (LINUX ? realExec('systemctl', ['--user', 'cat', 'helm-bridge']) : realExec('launchctl', ['print', job])).then(() => true, () => false);
+  if (!installed) return console.log('Not installed as a service; restart it yourself.');
+  // Restart a moment later from a detached process: run from the iPad ("Run on all"), this command is a child of
+  // the bridge it restarts, and restarting at once kills the bridge before it can send the iPad the result.
+  const restart = LINUX ? 'systemctl --user --no-block restart helm-bridge' : `launchctl kickstart -k ${job}`;
+  spawn('sh', ['-c', `sleep 2; ${restart}`], { detached: true, stdio: 'ignore' }).unref();
+  console.log('Helm bridge restarts in 2 seconds.');
 }
 
 const USAGE = `helm-bridge: the Helm bridge
