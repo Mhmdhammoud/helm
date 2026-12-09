@@ -30,5 +30,11 @@ target 'Helm' do
       :mac_catalyst_enabled => false,
       # :ccache_enabled => true
     )
+    # Xcode 27 refuses targets below iOS 15; some pods (RNSVG's resource bundle) still say 12.4.
+    installer.pods_project.targets.each do |t|
+      t.build_configurations.each do |c|
+        c.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.1' if c.build_settings['IPHONEOS_DEPLOYMENT_TARGET'].to_f < 15.1
+      end
+    end
   end
 end
