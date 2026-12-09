@@ -76,6 +76,43 @@ export function Machine({ mac, onBack, onDeck }: { mac: Mac; onBack: () => void;
     if (!(await dialog.confirm({ title: `Run on ${mac.name}?`, detail: cmd, action: 'Run', destructive: true }))) return;
     show(`$ ${cmd}`, () => api.shell(cmd));
   };
+  /** A read-only status link for someone else (the share sheet), or every link off. */
+  const [sharing, setSharing] = useState(false);
+  const shareStatus = async () => {
+    if (sharing) return;
+    const pick = await dialog.menu({
+      title: `Share ${mac.name}'s status`,
+      message: 'A read-only page with its live vitals and the last hour. Nothing on it can run anything.',
+      options: [{ label: 'Share a link' }, { label: 'Turn off every link', destructive: true }],
+    });
+    if (pick === null) return;
+    if (pick === 1 && !(await dialog.confirm({
+      title: 'Turn off every link?', action: 'Turn off', destructive: true,
+      message: `Every link to ${mac.name}'s status stops opening, including ones made with helm-bridge share. Anyone who needs it again gets a new link.`,
+    }))) return;
+    setSharing(true);
+    try {
+      if (pick === 1) {
+        await api.unshare();
+        await dialog.confirm({ title: 'Every link is off', message: `Links to ${mac.name}'s status no longer open.`, action: 'OK' });
+        return;
+      }
+      const { links } = await api.share();
+      // The tailnet link opens for anyone the machine is shared with; the .local one only on the same network.
+      const i = links.length < 2 ? 0 : await dialog.menu({
+        title: 'Who is it for?', message: 'They need to reach this machine to open it.',
+        options: links.map(l => ({ label: l.who[0].toUpperCase() + l.who.slice(1) })),
+      });
+      if (i !== null) await Share.share({ message: links[i].url });
+    } catch (e: any) {
+      await dialog.confirm({
+        title: pick === 1 ? 'Links are still on' : 'Couldn\'t share',
+        message: e.status === 404 ? 'Update its bridge first: run helm-bridge update.' : e.message ?? String(e), action: 'OK',
+      });
+    } finally {
+      setSharing(false);
+    }
+  };
   const container = async (c: { id: string; name: string }, action: 'start' | 'stop' | 'restart') => {
     const label = action[0].toUpperCase() + action.slice(1);
     if (action !== 'start' && !(await dialog.confirm({
@@ -93,6 +130,7 @@ export function Machine({ mac, onBack, onDeck }: { mac: Mac; onBack: () => void;
           <Text style={st.backText}>All machines</Text>
         </Pressable>
         <View style={st.topRight}>
+          <Pill label={sharing ? 'Sharing…' : 'Share'} symbol="share" onPress={shareStatus} />
           <Pill label="Processes" symbol="activity" onPress={() => setProcs(true)} />
           <Pill label="Open deck" symbol="layout-grid" onPress={onDeck} />
         </View>
