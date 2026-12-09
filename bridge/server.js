@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { appIcon, installFans, listApps, makeRunner, realExec, swiftHelper } from './actions.js';
 import { BadRequest, loadDeck, saveDeck, validateDeck } from './deck.js';
 import { makeFeatures } from './features.js';
-import { makeOps } from './ops.js';
+import { makeOps, shareDetails } from './ops.js';
 import { systemdUnit } from './linux.js';
 
 const LINUX = process.platform === 'linux';
@@ -140,6 +140,20 @@ export function serve({
       promise.catch(() => { if (vitalsCache.promise === promise) vitalsCache = { at: -Infinity, promise: null }; });
     }
     return vitalsCache.promise;
+  };
+  // The share page's extra cards (processes, Docker, T3 threads, system, network). These cost more than vitals (ps,
+  // docker stats), so they refresh at most every 10s, and only while someone is looking; a viewer gets the last
+  // finished set at once rather than waiting on a refresh. The first look waits up to 4s for one.
+  let detailsCache = { at: -Infinity, value: null, pending: null };
+  const details = () => {
+    if (now() - detailsCache.at >= 10_000 && !detailsCache.pending) {
+      const soft = (p, fallback = null) => p.catch(() => fallback);
+      detailsCache.pending = Promise.all([soft(ops.processes()), soft(ops.docker()), soft(ops.agents()), soft(ops.system()), soft(ops.network())])
+        .then(([processes, docker, agents, system, network]) => { detailsCache = { at: now(), value: shareDetails({ processes, docker, agents, system, network }), pending: null }; })
+        .catch(() => { detailsCache.pending = null; });
+    }
+    if (detailsCache.value || !detailsCache.pending) return Promise.resolve(detailsCache.value);
+    return Promise.race([detailsCache.pending.then(() => detailsCache.value), new Promise(r => setTimeout(r, 4000, null).unref())]);
   };
   const authed = h => /^Bearer .+/.test(h ?? '') && !!loadTokens(tokensFile)[sha(h.slice(7))];
   // Share links (`helm-bridge share`): a key that can only read the status page, never anything a paired iPad can do.
@@ -357,7 +371,8 @@ export function serve({
       }
       if (req.method === 'GET' && url.pathname === '/status.json') {
         if (!viewer(url.searchParams.get('k'))) return send(res, 401, { error: 'unauthorized' });
-        return send(res, 200, { vitals: await vitals(), history: ops.history(), now: now() }); // `now`: the page charts on this clock
+        const [v, d] = await Promise.all([vitals(), details()]);
+        return send(res, 200, { vitals: v, details: d, history: ops.history(), now: now() }); // `now`: the page charts on this clock
       }
       const open = unauthed[`${req.method} ${url.pathname}`];
       if (open) return send(res, 200, await open(req));
