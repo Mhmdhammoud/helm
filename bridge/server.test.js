@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { connect } from 'node:net';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -819,4 +819,37 @@ test('bridge.log is cut to its newest whole lines once it passes 1 MB', () => {
   assert.ok(kept.length <= 256 << 10 && kept.length > 200 << 10);
   assert.match(kept, /^line \d+\n/);
   assert.ok(kept.endsWith('line 149999\n'));
+});
+
+test('share links: a key from shares.json reads the status page and vitals, and nothing a paired iPad can do', async t => {
+  const { base, dir, token } = await start(t);
+  const k = 'view-key';
+  const { createHash } = await import('node:crypto');
+  writeFileSync(join(dir, 'shares.json'), JSON.stringify({ [createHash('sha256').update(k).digest('hex')]: {} }));
+  const page = await fetch(`${base}/status?k=${k}`);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /status\.json/);
+  const s = await fetch(`${base}/status.json?k=${k}`);
+  assert.equal(s.status, 200);
+  const body = await s.json();
+  assert.equal(body.vitals.name, 'Mac mini');
+  assert.ok(Array.isArray(body.history));
+  // Wrong or missing key, the iPad's own token as a key, or the share key as a bearer: all refused.
+  assert.equal((await fetch(`${base}/status?k=nope`)).status, 404);
+  assert.equal((await fetch(`${base}/status.json`)).status, 401);
+  assert.equal((await fetch(`${base}/status.json?k=${token()}`)).status, 401);
+  assert.equal((await fetch(`${base}/vitals`, { headers: { authorization: `Bearer ${k}` } })).status, 401);
+  assert.equal((await fetch(`${base}/shell`, { method: 'POST', headers: { authorization: `Bearer ${k}` }, body: '{"command":"id"}' })).status, 401);
+  assert.equal((await fetch(`${base}/deck?k=${k}`)).status, 401);
+  // Nor the live socket, as a bearer or as ?k=.
+  assert.equal((await live(t, base, k).next(m => m.closed)).closed, 1006);
+  const ws = new WebSocket(`${base.replace('http', 'ws')}/live?k=${k}`);
+  assert.equal(await new Promise(r => { ws.onclose = e => r(e.code); }), 1006);
+  // The page charts on the bridge's clock.
+  assert.equal(typeof body.now, 'number');
+  // A damaged shares.json refuses the key instead of failing; unshare (no file) turns the link off at once.
+  writeFileSync(join(dir, 'shares.json'), '{"trunc');
+  assert.equal((await fetch(`${base}/status.json?k=${k}`)).status, 401);
+  rmSync(join(dir, 'shares.json'));
+  assert.equal((await fetch(`${base}/status?k=${k}`)).status, 404);
 });
