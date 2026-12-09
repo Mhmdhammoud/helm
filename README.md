@@ -106,6 +106,7 @@ as with any Stream Deck, so pair only your own devices.
 and fans, battery, drives, the last hour of CPU and memory), refreshed every 3 seconds in any browser. The link's
 key can only read that page; it can't run anything or reach any other part of the bridge. The link is printed
 once (the bridge stores only a hash of the key), so run it again for a new one. `helm-bridge unshare` turns every link off.
+On the iPad, the machine screen's **Share** button does the same: it makes a link and opens the share sheet, or turns every link off.
 The page is served by the bridge itself, so the viewer has to reach the machine: same network for a Mac, or the
 tailnet (Tailscale → Share the machine with them) for a Linux bridge, which listens only on its Tailscale address.
 
@@ -118,7 +119,8 @@ open Helm.xcworkspace   # pick your team and the iPad; Release bundles the JS (n
 
 ## Bridge API
 
-Share links: `GET /status?k=<key>` (the page) and `GET /status.json?k=<key>` → `{vitals, history}`, keys from `shares.json`.
+Share links: `GET /status?k=<key>` (the page) and `GET /status.json?k=<key>` → `{vitals, history}`, keys from `shares.json`;
+`POST /share` → `{links: [{url, who}]}` (a new key) and `DELETE /share` (every link off), both with the iPad's token.
 Unauthenticated: `GET /hello` → `{app, name, id, platform}`, `GET /tailnet` → other Helm bridges on the tailnet `[{name, host, port, id, platform}]`, `POST /pair/start`, `POST /pair {code, device}` → `{token, name, id}`.
 `id` is the bridge's stable random id (`id` file in the state folder); the iPad uses it to find a paired Mac
 again over Bonjour when its address changes.

@@ -73,6 +73,10 @@ export function client(m: Mac) {
     files: (): Promise<RecentFile[]> => request(m, 'GET', '/files'),
     processes: (): Promise<{ self: number; user: string | null; processes: Proc[] }> => request(m, 'GET', '/processes', undefined, 15000),
     kill: (pid: number, signal: 'TERM' | 'KILL'): Promise<Output> => request(m, 'POST', '/kill', { pid, signal }),
+    /** A new read-only status link (vitals and the last hour), as `helm-bridge share`; tailnet link first. */
+    share: (): Promise<{ links: { url: string; who: string }[] }> => request(m, 'POST', '/share'),
+    /** Turns every status link off, as `helm-bridge unshare`. */
+    unshare: () => request(m, 'DELETE', '/share'),
     /** Saves a file from the machine on the iPad; resolves its file:// URL. */
     download: (path: string): Promise<string> => Native.download(`${base(m)}/file?path=${encodeURIComponent(path)}`, m.token ?? ''),
   };

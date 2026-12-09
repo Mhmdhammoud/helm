@@ -24,6 +24,8 @@ function harness() {
     if (cmd === 'osascript' && script.startsWith('input volume')) return '60';
     if (cmd === '/bin/zsh' && args[1]?.startsWith('lsappinfo')) return '"LSDisplayName"="zoom.us"';
     if (cmd === 'pgrep') return '4242';
+    if (cmd === 'tailscale' && args[0] === 'status') return JSON.stringify({ Self: { DNSName: 'mini.tail.ts.net.' } });
+    if (cmd === 'scutil') return 'Mac-mini';
     if (cmd === 'defaults' && args[2] === 'modules.location.lastViewedLocation') return 'LocationID:45.764:4.8357\n';
     if (cmd === 'plutil' && args[1] === 'Cities') return '[{"Name":"Paris","Lat":48.85,"Lon":2.35},{"Name":"Lyon","Lat":45.764,"Lon":4.8357}]';
     if (cmd === 'shortcuts') return 'Morning\nFocus';
@@ -852,4 +854,28 @@ test('share links: a key from shares.json reads the status page and vitals, and 
   assert.equal((await fetch(`${base}/status.json?k=${k}`)).status, 401);
   rmSync(join(dir, 'shares.json'));
   assert.equal((await fetch(`${base}/status?k=${k}`)).status, 404);
+});
+
+test('the Share button: a paired iPad makes a working status link and can turn every link off', async t => {
+  const { base, call, dir } = await start(t);
+  assert.equal((await call('POST', '/share', undefined, 'Bearer nope')).status, 401);
+  const made = await call('POST', '/share');
+  assert.equal(made.status, 200);
+  // The tailnet link first, then the same-network one, both with the same key on the bridge's port.
+  const port = new URL(base).port;
+  const [tail, local] = made.body.links.map(l => new URL(l.url));
+  assert.equal(tail.host, `mini.tail.ts.net:${port}`);
+  assert.equal(local.host, `mac-mini.local:${port}`);
+  const k = tail.searchParams.get('k');
+  assert.equal(local.searchParams.get('k'), k);
+  assert.match(made.body.links[0].who, /tailnet/);
+  assert.equal((await fetch(`${base}/status.json?k=${k}`)).status, 200);
+  assert.equal((await call('DELETE', '/share', undefined, 'Bearer nope')).status, 401);
+  // A damaged shares.json is started over rather than failing the button.
+  writeFileSync(join(dir, 'shares.json'), '{"trunc');
+  const again = new URL((await call('POST', '/share')).body.links[0].url).searchParams.get('k');
+  assert.equal((await fetch(`${base}/status.json?k=${again}`)).status, 200);
+  assert.equal((await call('DELETE', '/share')).status, 200);
+  assert.equal((await fetch(`${base}/status.json?k=${again}`)).status, 401);
+  assert.equal((await call('DELETE', '/share')).status, 200); // nothing left to turn off is fine
 });

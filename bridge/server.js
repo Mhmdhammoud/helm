@@ -339,6 +339,9 @@ export function serve({
     'GET /files': () => ops.recentFiles(),
     'GET /processes': () => ops.processes(),
     'POST /kill': async req => ops.kill(await readBody(req)),
+    // The Share button: a new read-only status link (as `helm-bridge share`), or every link off (as `unshare`).
+    'POST /share': async req => ({ links: await mintShare({ file: sharesFile, exec, linux: platform === 'linux', port: req.socket.localPort }) }),
+    'DELETE /share': () => { unshareAll(sharesFile); return { ok: true }; },
     'GET /apps': () => listApps(),
     'GET /shortcuts': async () => (mac ? (await exec('shortcuts', ['list'])).split('\n').filter(Boolean) : []),
     'GET /running': () => features.running(),
@@ -524,23 +527,32 @@ async function listenHost() {
   return ip;
 }
 
-// `share`: a link to this machine's read-only status page (vitals and the last hour). Keys are stored hashed, so
-// each link is printed once; `unshare` turns every link off.
-async function share() {
-  const k = randomBytes(18).toString('base64url');
-  const file = join(SUPPORT, 'shares.json');
-  saveTokens(file, { ...loadTokens(file), [sha(k)]: { createdAt: new Date().toISOString() } });
-  const hosts = [];
-  const ts = await realExec('tailscale', ['status', '--json']).then(JSON.parse, () => null);
+// A link to this machine's read-only status page (vitals and the last hour). Keys are stored hashed, so each link
+// is shown once; turning sharing off removes shares.json, which turns every link off. Used by `helm-bridge share`
+// and by the iPad's Share button (POST /share).
+async function mintShare({ file, exec, linux, port }) {
+  // Hosts first, briefly (the iPad gives up after 10s), so a slow lookup can't leave behind a key nobody received.
+  const links = [];
+  const ts = await exec('tailscale', ['status', '--json'], 3000).then(JSON.parse).catch(() => null);
   const dns = ts?.Self?.DNSName?.replace(/\.$/, '');
-  if (dns) hosts.push([dns, 'anyone on your tailnet, or a tailnet you share this machine with']);
-  if (!LINUX || process.env.HELM_HOST) {
-    const local = LINUX ? hostname() : await realExec('scutil', ['--get', 'LocalHostName']).then(s => s.trim(), () => hostname());
-    hosts.push([`${local.replace(/\.local$/, '')}.local`, 'anyone on the same network']);
+  if (dns) links.push({ host: dns, who: 'anyone on your tailnet, or a tailnet you share this machine with' });
+  if (!linux || process.env.HELM_HOST) {
+    const local = linux ? hostname() : await exec('scutil', ['--get', 'LocalHostName'], 3000).then(s => String(s).trim() || hostname(), () => hostname());
+    links.push({ host: `${local.replace(/\.local$/, '')}.local`, who: 'anyone on the same network' });
   }
-  if (!hosts.length) hosts.push([hostname(), 'this machine']);
+  if (!links.length) links.push({ host: hostname(), who: 'this machine' });
+  const k = randomBytes(18).toString('base64url');
+  let keys = {};
+  try { keys = loadTokens(file); } catch (e) { if (!(e instanceof SyntaxError)) throw e; } // damaged: it refuses every key anyway
+  saveTokens(file, { ...keys, [sha(k)]: { createdAt: new Date().toISOString() } });
+  return links.map(({ host, who }) => ({ url: `http://${host}:${port}/status?k=${k}`, who }));
+}
+const unshareAll = file => rmSync(file, { force: true });
+
+async function share() {
+  const links = await mintShare({ file: join(SUPPORT, 'shares.json'), exec: realExec, linux: LINUX, port: PORT });
   console.log('Read-only status page (vitals and the last hour; nothing on it can run anything):\n');
-  for (const [h, who] of hosts) console.log(`  http://${h}:${PORT}/status?k=${k}\n    for ${who}\n`);
+  for (const { url, who } of links) console.log(`  ${url}\n    for ${who}\n`);
   console.log('helm-bridge unshare turns every link off.');
 }
 
@@ -620,7 +632,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   else if (arg === 'pair' || arg === 'code') printCode();
   else if (arg === 'update') await update();
   else if (arg === 'share') await share();
-  else if (arg === 'unshare') { rmSync(join(SUPPORT, 'shares.json'), { force: true }); console.log('Every share link is off.'); }
+  else if (arg === 'unshare') { unshareAll(join(SUPPORT, 'shares.json')); console.log('Every share link is off.'); }
   else if (arg === 'unpair-all') { rmSync(join(SUPPORT, 'tokens.json'), { force: true }); console.log('Forgot every paired iPad.'); }
   else if (arg) { console.log(USAGE); process.exitCode = arg === 'help' || arg === 'h' ? 0 : 1; }
   else {
