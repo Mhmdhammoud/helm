@@ -3,7 +3,7 @@
 // as everything else, so tests can fake it.
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { arch, cpus, homedir, release } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import { BadRequest } from './deck.js';
 
@@ -51,6 +51,50 @@ export function t3Threads(db, since) {
     title: r.title, project: r.project ?? null, provider: r.provider, at: r.at,
     state: r.status === 'waiting' ? 'waiting' : ACTIVE.includes(r.status) ? 'working' : r.status === 'failed' ? 'error' : 'done',
   }));
+}
+
+/** Bytes in and out per interface, from `netstat -ibn` (macOS) or /proc/net/dev (Linux), real links only. */
+export function netBytes(text, mac) {
+  // Loopback, containers, bridges and VPN tunnels would count the same traffic twice.
+  const skip = /^(lo|docker|veth|br-|virbr|tun|tap|utun|wg|tailscale|awdl|llw|bridge|gif|stf|anpi|ap\d)/;
+  const out = new Map();
+  for (const line of text.split('\n')) {
+    if (mac) {
+      const f = line.trim().split(/\s+/);
+      // Columns are Name Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll; Address can be blank, so count from the end.
+      if (f.length < 10 || !f[2]?.startsWith('<Link#') || skip.test(f[0]) || out.has(f[0])) continue;
+      out.set(f[0], { rx: Number(f.at(-5)), tx: Number(f.at(-2)) });
+    } else {
+      const m = line.match(/^\s*([^:\s]+):\s*(.*)$/);
+      if (!m || skip.test(m[1])) continue;
+      const f = m[2].trim().split(/\s+/).map(Number);
+      out.set(m[1], { rx: f[0], tx: f[8] });
+    }
+  }
+  let rx = 0, tx = 0;
+  for (const v of out.values()) if (Number.isFinite(v.rx) && Number.isFinite(v.tx)) { rx += v.rx; tx += v.tx; }
+  return { rx, tx, interfaces: [...out.keys()] };
+}
+
+/**
+ * What a share link may see beyond vitals: names, numbers and states only. Never command lines (they can hold
+ * secrets), pids, container ids, paths or the account's files.
+ */
+export function shareDetails({ processes, docker, agents, system, network }) {
+  const list = processes?.processes ?? [];
+  const pick = p => ({ name: p.name, user: p.user, cpu: p.cpu, mem: p.mem, rss: p.rss });
+  return {
+    processes: processes ? {
+      count: list.length,
+      top: [...list].sort((a, b) => b.cpu - a.cpu || b.rss - a.rss).slice(0, 8).map(pick),
+      memory: [...list].sort((a, b) => b.rss - a.rss).slice(0, 8).map(pick),
+    } : null,
+    docker: docker?.available ? { containers: docker.containers.map(c => ({ name: c.name, image: c.image, state: c.state, status: c.status, cpu: c.cpu, memory: c.memory })) }
+      : docker?.error === 'Docker isn\'t running.' ? { error: docker.error, containers: [] } : null,
+    agents: agents?.available ? { threads: agents.threads.map(t => ({ title: t.title, project: t.project, provider: t.provider, state: t.state, at: t.at })) } : null,
+    system: system ?? null,
+    network: network ? { rx: network.rx, tx: network.tx, rxTotal: network.rxTotal, txTotal: network.txTotal } : null,
+  };
 }
 
 const POWER = {
@@ -127,6 +171,7 @@ export function makeOps({ exec, runner, platform = process.platform, home = home
   }
 
   let hasGpu; // undefined until checked; nvidia-smi only
+  let lastNet = null; // the previous network counters, for a rate
   let lastTicks = null; // Linux: { at, ticks } from the previous process list
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   return {
@@ -189,6 +234,29 @@ export function makeOps({ exec, runner, platform = process.platform, home = home
       } finally {
         db.close();
       }
+    },
+
+    /** OS name and version, kernel, CPU model and architecture. */
+    async system() {
+      let os = mac ? 'macOS' : 'Linux';
+      if (mac) os += ' ' + (await exec('sw_vers', ['-productVersion'], 5000).catch(() => '')).trim();
+      else {
+        const rel = (() => { try { return readFileSync('/etc/os-release', 'utf8'); } catch { return ''; } })();
+        os = /^PRETTY_NAME="?([^"\n]*)"?/m.exec(rel)?.[1] || os;
+      }
+      const model = cpus()[0]?.model?.replace(/\s+/g, ' ').trim() || null;
+      return { os: os.trim(), kernel: release(), arch: arch(), cpu: model };
+    },
+
+    /** Network throughput since the previous look (bytes/s), and totals since boot. */
+    async network() {
+      const text = mac ? await exec('netstat', ['-ibn'], 5000) : readFileSync('/proc/net/dev', 'utf8');
+      const cur = { ...netBytes(text, mac), at: now() };
+      const prev = lastNet;
+      lastNet = cur;
+      const secs = prev ? (cur.at - prev.at) / 1000 : 0;
+      const rate = k => (prev && secs > 0 && cur[k] >= prev[k] ? Math.round((cur[k] - prev[k]) / secs) : null);
+      return { rx: rate('rx'), tx: rate('tx'), rxTotal: cur.rx, txTotal: cur.tx, interfaces: cur.interfaces };
     },
 
     /** Every process with its CPU (100 = one core), memory, owner and command, like top. */

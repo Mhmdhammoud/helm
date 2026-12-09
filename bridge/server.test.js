@@ -10,6 +10,7 @@ import test from 'node:test';
 import { FAN_BIN, appIcon, dimmable, fanMode, hotkeyScript, makeRunner, parseHush } from './actions.js';
 import { cpuLoad, macBattery, memoryUsed } from './features.js';
 import { dataMounts, linuxBattery, linuxThermal, meminfoUsed } from './linux.js';
+import { netBytes, shareDetails } from './ops.js';
 import { defaultDeck, saveDeck, starterDeck, validateDeck } from './deck.js';
 import { makeOsa } from './runner.js';
 import { serve, trimLog } from './server.js';
@@ -836,6 +837,8 @@ test('share links: a key from shares.json reads the status page and vitals, and 
   const body = await s.json();
   assert.equal(body.vitals.name, 'Mac mini');
   assert.ok(Array.isArray(body.history));
+  assert.ok('details' in body);
+  assert.doesNotMatch(JSON.stringify(body.details ?? {}), /"(command|pid|id)"/); // names and states only
   // Wrong or missing key, the iPad's own token as a key, or the share key as a bearer: all refused.
   assert.equal((await fetch(`${base}/status?k=nope`)).status, 404);
   assert.equal((await fetch(`${base}/status.json`)).status, 401);
@@ -878,4 +881,43 @@ test('the Share button: a paired iPad makes a working status link and can turn e
   assert.equal((await call('DELETE', '/share')).status, 200);
   assert.equal((await fetch(`${base}/status.json?k=${again}`)).status, 401);
   assert.equal((await call('DELETE', '/share')).status, 200); // nothing left to turn off is fine
+});
+
+test('netBytes: real links only, from netstat -ibn and /proc/net/dev', () => {
+  const mac = `Name       Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll
+lo0        16384 <Link#1>                        1000     0     500000     1000     0     500000     0
+en0        1500  <Link#11>   aa:bb:cc:dd:ee:ff   9000     0    7000000     8000     0    3000000     0
+en0        1500  192.168.1     192.168.1.5         9000     -    7000000     8000     -    3000000     -
+utun3      1380  <Link#20>                         50     0       9000       60     0       8000     0`;
+  assert.deepEqual(netBytes(mac, true), { rx: 7000000, tx: 3000000, interfaces: ['en0'] });
+  const linux = `Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 1000 10 0 0 0 0 0 0 1000 10 0 0 0 0 0 0
+  ens4: 5000 50 0 0 0 0 0 0 2500 25 0 0 0 0 0 0
+docker0: 99 1 0 0 0 0 0 0 99 1 0 0 0 0 0 0`;
+  assert.deepEqual(netBytes(linux, false), { rx: 5000, tx: 2500, interfaces: ['ens4'] });
+});
+
+test('shareDetails: names, numbers and states only, never command lines, pids or ids', () => {
+  const d = shareDetails({
+    processes: { processes: [
+      { pid: 10, ppid: 1, user: 'mo', cpu: 5, mem: 1, rss: 100, name: 'node', command: 'node app.js --token=SECRET' },
+      { pid: 11, ppid: 1, user: 'mo', cpu: 50, mem: 9, rss: 900, name: 'postgres', command: 'postgres -D /data' },
+    ] },
+    docker: { available: true, containers: [{ id: 'abc123', name: 'db', image: 'postgres:16', state: 'running', status: 'Up 2h', cpu: 1.5, memory: '40MiB' }] },
+    agents: { available: true, threads: [{ title: 'Fix chart', project: 'helm', provider: 'claude', state: 'working', at: 'x' }] },
+    system: { os: 'Ubuntu 24.04', kernel: '6.8', arch: 'x64', cpu: 'AMD' },
+    network: { rx: 10, tx: 5 },
+  });
+  assert.equal(d.processes.count, 2);
+  assert.deepEqual(d.processes.top.map(p => p.name), ['postgres', 'node']);
+  assert.deepEqual(d.docker.containers[0], { name: 'db', image: 'postgres:16', state: 'running', status: 'Up 2h', cpu: 1.5, memory: '40MiB' });
+  assert.equal(d.agents.threads[0].title, 'Fix chart');
+  assert.doesNotMatch(JSON.stringify(d), /SECRET|abc123|"pid"|\/data/);
+  // Docker not installed and no T3 Code: the cards stay away; Docker installed but stopped says so.
+  const none = shareDetails({ docker: { available: false, error: "Docker isn't installed.", containers: [] }, agents: { available: false, threads: [] } });
+  assert.equal(none.docker, null);
+  assert.equal(none.agents, null);
+  assert.equal(none.processes, null);
+  assert.equal(shareDetails({ docker: { available: false, error: "Docker isn't running.", containers: [] } }).docker.error, "Docker isn't running.");
 });
