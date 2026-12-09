@@ -56,6 +56,9 @@ const CODE_DIALOG = `on run argv
 display dialog ("Enter this code on your iPad:" & return & return & item 1 of argv) with title "Helm pairing" buttons {"OK"} default button 1 giving up after 120 with icon note
 end run`;
 
+// The share link's read-only page (`helm-bridge share`), read once.
+const STATUS_HTML = readFileSync(new URL('./status.html', import.meta.url), 'utf8');
+
 const sleep = ms => new Promise(r => setTimeout(r, ms).unref());
 
 // Stable bridge id, so a paired iPad can find this Mac again after its address changes.
@@ -127,7 +130,22 @@ export function serve({
   const runner = makeRunner({ exec, supportDir, platform });
   const features = makeFeatures({ exec, supportDir, deckFile, fetch, platform });
   const ops = makeOps({ exec, runner, platform, home, now, sampleLoad: history ? features.load : null });
+  // One sample per 2s, however many iPads and share-link viewers ask: each read spawns processes, and CPU% is the delta
+  // since the previous read, so unthrottled readers would also shrink the 30s history points to spot readings.
+  let vitalsCache = { at: -Infinity, promise: null };
+  const vitals = () => {
+    if (now() - vitalsCache.at >= 2000) {
+      const promise = Promise.all([features.vitals(), ops.gpu()]).then(([v, gpu]) => ({ name, ...v, gpu }));
+      vitalsCache = { at: now(), promise };
+      promise.catch(() => { if (vitalsCache.promise === promise) vitalsCache = { at: -Infinity, promise: null }; });
+    }
+    return vitalsCache.promise;
+  };
   const authed = h => /^Bearer .+/.test(h ?? '') && !!loadTokens(tokensFile)[sha(h.slice(7))];
+  // Share links (`helm-bridge share`): a key that can only read the status page, never anything a paired iPad can do.
+  // A missing or damaged shares.json refuses every key rather than failing the request.
+  const sharesFile = join(supportDir, 'shares.json');
+  const viewer = k => { try { return !!k && !!loadTokens(sharesFile)[sha(k)]; } catch { return false; } };
 
   // One pairing code at a time, valid 2 minutes, burned after 5 wrong guesses. Across codes: a new code at
   // most every 5s, and 15 wrong guesses lock pairing for 15 minutes, so the 6 digits can't be brute-forced
@@ -308,10 +326,7 @@ export function serve({
       const [mac, hp, extra] = await Promise.all([runner.macState().catch(e => ({ error: e.message })), headphones(), features.state()]);
       return { mac, headphones: hp, toggles: runner.toggles, ...extra };
     },
-    'GET /vitals': async () => {
-      const [v, gpu] = await Promise.all([features.vitals(), ops.gpu()]);
-      return { name, ...v, gpu };
-    },
+    'GET /vitals': () => vitals(),
     // The machine screen: history, shell with output, Docker, power, T3 threads, sending text.
     'GET /history': () => ops.history(),
     'POST /shell': async req => ops.shell((await readBody(req)).command),
@@ -332,6 +347,15 @@ export function serve({
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     try {
+      if (req.method === 'GET' && url.pathname === '/status') {
+        const ok = viewer(url.searchParams.get('k'));
+        res.writeHead(ok ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+        return res.end(ok ? STATUS_HTML : 'Not found');
+      }
+      if (req.method === 'GET' && url.pathname === '/status.json') {
+        if (!viewer(url.searchParams.get('k'))) return send(res, 401, { error: 'unauthorized' });
+        return send(res, 200, { vitals: await vitals(), history: ops.history(), now: now() }); // `now`: the page charts on this clock
+      }
       const open = unauthed[`${req.method} ${url.pathname}`];
       if (open) return send(res, 200, await open(req));
       if (!authed(req.headers.authorization)) return send(res, 401, { error: 'unauthorized' });
@@ -500,6 +524,26 @@ async function listenHost() {
   return ip;
 }
 
+// `share`: a link to this machine's read-only status page (vitals and the last hour). Keys are stored hashed, so
+// each link is printed once; `unshare` turns every link off.
+async function share() {
+  const k = randomBytes(18).toString('base64url');
+  const file = join(SUPPORT, 'shares.json');
+  saveTokens(file, { ...loadTokens(file), [sha(k)]: { createdAt: new Date().toISOString() } });
+  const hosts = [];
+  const ts = await realExec('tailscale', ['status', '--json']).then(JSON.parse, () => null);
+  const dns = ts?.Self?.DNSName?.replace(/\.$/, '');
+  if (dns) hosts.push([dns, 'anyone on your tailnet, or a tailnet you share this machine with']);
+  if (!LINUX || process.env.HELM_HOST) {
+    const local = LINUX ? hostname() : await realExec('scutil', ['--get', 'LocalHostName']).then(s => s.trim(), () => hostname());
+    hosts.push([`${local.replace(/\.local$/, '')}.local`, 'anyone on the same network']);
+  }
+  if (!hosts.length) hosts.push([hostname(), 'this machine']);
+  console.log('Read-only status page (vitals and the last hour; nothing on it can run anything):\n');
+  for (const [h, who] of hosts) console.log(`  http://${h}:${PORT}/status?k=${k}\n    for ${who}\n`);
+  console.log('helm-bridge unshare turns every link off.');
+}
+
 /** `--code`: the pairing code the iPad is waiting for, if there is one. */
 function printCode() {
   try {
@@ -565,7 +609,9 @@ const USAGE = `helm-bridge: the Helm bridge
   helm-bridge update       get the newest bridge from GitHub and restart it
   helm-bridge install      run the bridge at login (and install this command)
   helm-bridge uninstall    stop it and remove it
-  helm-bridge unpair-all   forget every paired iPad`;
+  helm-bridge unpair-all   forget every paired iPad
+  helm-bridge share        a read-only link to this machine's vitals, for anyone
+  helm-bridge unshare      turn every share link off`;
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const arg = process.argv[2]?.replace(/^--/, ''); // `helm-bridge pair` and the older `server.js --code` both work
@@ -573,6 +619,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   else if (arg === 'uninstall') await (LINUX ? uninstallLinux() : uninstall());
   else if (arg === 'pair' || arg === 'code') printCode();
   else if (arg === 'update') await update();
+  else if (arg === 'share') await share();
+  else if (arg === 'unshare') { rmSync(join(SUPPORT, 'shares.json'), { force: true }); console.log('Every share link is off.'); }
   else if (arg === 'unpair-all') { rmSync(join(SUPPORT, 'tokens.json'), { force: true }); console.log('Forgot every paired iPad.'); }
   else if (arg) { console.log(USAGE); process.exitCode = arg === 'help' || arg === 'h' ? 0 : 1; }
   else {
