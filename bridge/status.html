@@ -228,7 +228,11 @@ const uptime = s => { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const pad = n => String(n).padStart(2, '0');
 const clock = (ms, secs) => { const d = new Date(ms); return pad(d.getHours()) + ':' + pad(d.getMinutes()) + (secs ? ':' + pad(d.getSeconds()) : ''); };
-const ago = ms => ms < 5e3 ? 'now' : ms < 90e3 ? Math.round(ms / 1000) + 's ago' : Math.round(ms / 60e3) + ' min ago';
+const ago = ms => ms < 5e3 ? 'now' : ms < 90e3 ? Math.round(ms / 1000) + 's ago' : ms < 5400e3 ? Math.round(ms / 60e3) + ' min ago' : Math.round(ms / 3600e3) + 'h ago';
+const DAY = new Intl.DateTimeFormat(undefined, { weekday: 'short' });
+// With more than a day on screen, a time needs its weekday.
+const when = (ms, long, secs) => (long ? DAY.format(ms) + ' ' : '') + clock(ms, secs);
+const spanText = ms => ms >= 3590e3 * 72 ? '72 hours' : ms >= 3590e3 * 2 ? Math.round(ms / 3600e3) + ' hours' : ms >= 3590e3 ? 'hour' : Math.round(ms / 60e3) + ' min';
 const store = {
   get(k, d) { try { const v = localStorage.getItem('helm.share.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('helm.share.' + k, JSON.stringify(v)); } catch {} },
@@ -265,9 +269,10 @@ function setRing(id, pct, text, unit, rows, color) {
 
 // ── Chart state. Ranges, hidden series and Y fit are remembered per viewer; zoom and hover are not. ──
 const SERIES = [{ k: 'cpu', name: 'CPU', c: '#d9dde3' }, { k: 'memory', name: 'Memory', c: '#8fb8ff' }];
-const RANGES = [[5, '5m'], [15, '15m'], [30, '30m'], [60, '1h']];
+const RANGES = [[15, '15m'], [60, '1h'], [360, '6h'], [1440, '24h'], [4320, '72h']];
+const KEEP = 4320 * 60e3; // the bridge keeps 72 hours
 const cs = {
-  range: store.get('range', 60), hidden: new Set(store.get('hidden', [])), fit: store.get('fit', false),
+  range: RANGES.some(r => r[0] === store.get('range')) ? store.get('range') : 4320, hidden: new Set(store.get('hidden', [])), fit: store.get('fit', false),
   zoom: null, hover: null, drag: null, pts: [], now: 0, skew: 0, view: null, touchTimer: 0,
 };
 
@@ -289,7 +294,7 @@ function build(v, d) {
     '<div class="brand">' + WORDMARK + '</div></header>' +
     '<section class="gauges">' + gauges.map(g => ring(g[0], g[1])).join('') + '</section>' +
     '<section class="glass card" id="chart-card">' +
-      '<div class="card-head"><span class="label" id="chart-title">Last hour</span><div class="controls">' +
+      '<div class="card-head"><span class="label" id="chart-title">Last 72 hours</span><div class="controls">' +
         '<span id="legend" style="display:contents"></span>' +
         '<button class="pill" id="fit" aria-pressed="false" title="Scale the Y axis to the data shown">Auto scale</button>' +
         '<button class="pill reset on" id="reset" title="Back to the live view (Esc)">Reset zoom</button>' +
@@ -335,6 +340,20 @@ function smooth(P) {
   return s;
 }
 
+// More points than pixels (72 hours is 8,640): keep each 2px column's low and high, so peaks stay where they were.
+function thin(P) {
+  if (P.length < 400) return P;
+  const out = [];
+  for (let i = 0; i < P.length;) {
+    const col = Math.floor(P[i][0] / 2);
+    let lo = P[i], hi = P[i], j = i;
+    for (; j < P.length && Math.floor(P[j][0] / 2) === col; j++) { if (P[j][1] > lo[1]) lo = P[j]; if (P[j][1] < hi[1]) hi = P[j]; }
+    if (lo === hi) out.push(lo); else out.push(...(lo[0] < hi[0] ? [lo, hi] : [hi, lo]));
+    i = j;
+  }
+  return out;
+}
+
 function windowFor() {
   const first = cs.pts.length ? cs.pts[0].t : cs.now;
   if (cs.zoom) return cs.zoom;
@@ -348,7 +367,8 @@ function drawChart() {
   const card = $('chart-card'), W = plot.clientWidth, H = plot.clientHeight;
   const all = cs.pts, [t0, t1] = windowFor(), span = t1 - t0;
   card.classList.toggle('zoomed', !!cs.zoom);
-  $('chart-title').textContent = cs.zoom ? clock(t0 + cs.skew) + ' – ' + clock(t1 + cs.skew) : 'Last ' + (span >= 3590e3 ? 'hour' : Math.round(span / 60e3) + ' min');
+  const long = span > 20 * 3600e3;
+  $('chart-title').textContent = cs.zoom ? when(t0 + cs.skew, long) + ' – ' + when(t1 + cs.skew, long) : 'Last ' + spanText(span);
   plot.querySelector('svg')?.remove();
   plot.querySelector('.empty')?.remove();
   if (all.length < 2 || !W) {
@@ -379,20 +399,26 @@ function drawChart() {
   $('yaxis').innerHTML = yTicks.map(v => '<span class="num" style="top:' + y(v) + 'px">' + v + '%</span>').join('');
 
   // Clock ticks on the viewer's clock, at least ~90px apart.
-  const step = [1, 2, 5, 10, 15, 30, 60].map(m => m * 60e3).find(s => span / s <= Math.max(2, W / 90)) || 3600e3;
-  const xTicks = [];
-  for (let t = Math.ceil((t0 + cs.skew) / step) * step; t <= t1 + cs.skew; t += step) xTicks.push(t - cs.skew);
-  $('xaxis').innerHTML = xTicks.filter(t => x(t) > 18 && x(t) < W - 18).map(t => '<span class="num" style="left:' + x(t) + 'px">' + clock(t + cs.skew) + '</span>').join('');
+  // Steps of an hour or more line up with the viewer's local midnight, not UTC's.
+  const step = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440].map(m => m * 60e3).find(s => span / s <= Math.max(2, W / (long ? 110 : 90))) || 1440 * 60e3;
+  const tz = new Date(t1 + cs.skew).getTimezoneOffset() * 60e3, xTicks = [];
+  for (let t = Math.ceil((t0 + cs.skew - tz) / step) * step + tz; t <= t1 + cs.skew; t += step) xTicks.push(t - cs.skew);
+  $('xaxis').innerHTML = xTicks.filter(t => x(t) > 18 && x(t) < W - 18).map(t => '<span class="num" style="left:' + x(t) + 'px">' + when(t + cs.skew, long) + '</span>').join('');
 
   let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '"><defs><clipPath id="clip"><rect x="0" y="-4" width="' + W + '" height="' + (H + 8) + '"/></clipPath>' +
     SERIES.map(s => '<linearGradient id="g-' + s.k + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + s.c + '" stop-opacity="0.26"/><stop offset="1" stop-color="' + s.c + '" stop-opacity="0"/></linearGradient>').join('') +
     '</defs><g class="grid">' + yTicks.map(v => '<line x1="0" x2="' + W + '" y1="' + Math.round(y(v)) + '.5" y2="' + Math.round(y(v)) + '.5"/>').join('') +
     xTicks.map(t => '<line class="v" x1="' + Math.round(x(t)) + '.5" x2="' + Math.round(x(t)) + '.5" y1="0" y2="' + H + '"/>').join('') + '</g><g clip-path="url(#clip)">';
   for (const s of shown) {
-    // A missing sample breaks the line rather than bridging it.
+    // A missing sample, or a gap (the bridge was stopped or the machine slept), breaks the line rather than bridging it.
     const runs = [[]];
-    for (const p of draw) { if (p[s.k] == null) { if (runs.at(-1).length) runs.push([]); } else runs.at(-1).push([x(p.t), y(p[s.k])]); }
-    for (const P of runs.filter(r => r.length > 1)) {
+    let prev = null;
+    for (const p of draw) {
+      if (p[s.k] == null || (prev && p.t - prev.t > 90e3)) { if (runs.at(-1).length) runs.push([]); }
+      if (p[s.k] != null) runs.at(-1).push([x(p.t), y(p[s.k])]);
+      prev = p;
+    }
+    for (const P of runs.map(thin).filter(r => r.length > 1)) {
       const line = smooth(P);
       svg += '<path d="' + line + 'L' + P.at(-1)[0].toFixed(1) + ' ' + H + 'L' + P[0][0].toFixed(1) + ' ' + H + 'Z" fill="url(#g-' + s.k + ')"/>';
       svg += '<path d="' + line + '" fill="none" stroke="' + s.c + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
@@ -409,7 +435,7 @@ function drawChart() {
     const c = (k, v) => '<span class="c"><small>' + k + '</small><b class="num">' + (v == null ? '–' : Math.round(v) + '%') + '</b></span>';
     const peak = vals.length ? Math.max(...vals) : null, at = win.find(p => p[s.k] === peak);
     return '<button class="stat' + (cs.hidden.has(s.k) ? ' off' : '') + '" data-k="' + s.k + '" aria-pressed="' + !cs.hidden.has(s.k) + '"' +
-      (at ? ' title="Peak at ' + clock(at.t + cs.skew, true) + '"' : '') + '><span class="n"><i style="background:' + s.c + '"></i>' + s.name + '</span>' +
+      (at ? ' title="Peak at ' + when(at.t + cs.skew, long, true) + '"' : '') + '><span class="n"><i style="background:' + s.c + '"></i>' + s.name + '</span>' +
       c(cs.zoom ? 'End' : 'Now', vals.at(-1)) + c('Avg', vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null) + c('Peak', peak) + c('Low', vals.length ? Math.min(...vals) : null) + '</button>';
   };
   $('stats').innerHTML = SERIES.map(stat).join('');
@@ -437,7 +463,7 @@ function drawHover() {
     dot.style.display = on ? '' : 'none';
     if (on) { dot.setAttribute('cx', px); dot.setAttribute('cy', y(p[s.k])); }
   }
-  tip.innerHTML = '<div class="t"><b class="num">' + clock(p.t + cs.skew, true) + '</b> · ' + ago(cs.now - p.t) + '</div>' +
+  tip.innerHTML = '<div class="t"><b class="num">' + when(p.t + cs.skew, cs.now - p.t > 20 * 3600e3, true) + '</b> · ' + ago(cs.now - p.t) + '</div>' +
     SERIES.filter(s => !cs.hidden.has(s.k)).map(s => '<div class="row"><i style="background:' + s.c + '"></i><span>' + s.name + '</span><b class="num">' +
       (p[s.k] == null ? '–' : (Math.round(p[s.k] * 10) / 10) + '%') + '</b></div>').join('');
   const tw = tip.offsetWidth;
@@ -597,7 +623,12 @@ function render({ vitals: v, details, history, now }) {
   }).join('');
 
   // `now` is the bridge's clock, so a viewer's wrong clock can't skew the chart; skew only maps it to local time labels.
-  cs.pts = (history || []).filter(p => p.t < now).concat({ t: now, cpu: v.cpu, memory: v.memory }); // the live reading carries the lines to now
+  // The first poll brings all 72 hours; later ones only what's new since the last point held here.
+  const lastT = hist.at(-1)?.t ?? -Infinity;
+  for (const p of history || []) if (p.t > lastT && p.t < now) hist.push(p);
+  const cut = hist.findIndex(p => p.t >= now - KEEP);
+  if (cut) hist.splice(0, cut < 0 ? hist.length : cut);
+  cs.pts = hist.concat({ t: now, cpu: v.cpu, memory: v.memory }); // the live reading carries the lines to now
   cs.now = now; cs.skew = Date.now() - now;
   drawChart();
 }
@@ -668,11 +699,12 @@ function message(title, body) {
 }
 
 let failures = 0;
+const hist = []; // history points, oldest first
 async function tick() {
   if (document.hidden) return setTimeout(tick, 3000); // no polling (and no sampling on the machine) in a background tab
   try {
     // A machine that drops off the network without a reset would otherwise hang the request with the badge still on Live.
-    const r = await fetch('/status.json?k=' + encodeURIComponent(key), { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    const r = await fetch('/status.json?k=' + encodeURIComponent(key) + (hist.length ? '&since=' + hist.at(-1).t : ''), { cache: 'no-store', signal: AbortSignal.timeout(8000) });
     if (r.status === 401) return message('This link was turned off', 'Ask whoever shared it for a new one.');
     if (!r.ok) throw new Error('bridge answered ' + r.status);
     render(await r.json());
