@@ -921,3 +921,17 @@ test('shareDetails: names, numbers and states only, never command lines, pids or
   assert.equal(none.processes, null);
   assert.equal(shareDetails({ docker: { available: false, error: "Docker isn't running.", containers: [] } }).docker.error, "Docker isn't running.");
 });
+
+test('history: 72 hours kept across restarts, and readers can ask for only what is new', async () => {
+  const { makeOps, HISTORY_MS } = await import('./ops.js');
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const file = join(mkdtempSync(join(tmpdir(), 'helm-hist-')), 'history.json');
+  const now = 1_800_000_000_000;
+  writeFileSync(file, JSON.stringify([{ t: now - HISTORY_MS - 60e3, cpu: 1, memory: 1 }, { t: now - 48 * 3600e3, cpu: 2, memory: 2 }, { t: now - 60e3, cpu: 3, memory: 3 }]));
+  const ops = makeOps({ exec: async () => '', runner: {}, platform: 'linux', now: () => now, sampleLoad: async () => ({ cpu: 4, memory: 5 }), historyFile: file });
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(ops.history().map(p => p.cpu), [2, 3, 4], 'older than 72 hours is dropped; the 48h-old point stays');
+  assert.deepEqual(ops.history(now - 60e3).map(p => p.cpu), [4]);
+  assert.equal(makeOps({ exec: async () => '', runner: {}, historyFile: join(file, '..', 'missing.json') }).history().length, 0);
+});

@@ -129,7 +129,7 @@ export function serve({
   const id = bridgeId(supportDir);
   const runner = makeRunner({ exec, supportDir, platform });
   const features = makeFeatures({ exec, supportDir, deckFile, fetch, platform });
-  const ops = makeOps({ exec, runner, platform, home, now, sampleLoad: history ? features.load : null });
+  const ops = makeOps({ exec, runner, platform, home, now, sampleLoad: history ? features.load : null, historyFile: history ? join(supportDir, 'history.json') : null });
   // One sample per 2s, however many iPads and share-link viewers ask: each read spawns processes, and CPU% is the delta
   // since the previous read, so unthrottled readers would also shrink the 30s history points to spot readings.
   let vitalsCache = { at: -Infinity, promise: null };
@@ -342,7 +342,7 @@ export function serve({
     },
     'GET /vitals': () => vitals(),
     // The machine screen: history, shell with output, Docker, power, T3 threads, sending text.
-    'GET /history': () => ops.history(),
+    'GET /history': () => ops.history(now() - 3600e3), // the iPad's sparkline shows the last hour
     'POST /shell': async req => ops.shell((await readBody(req)).command),
     'GET /docker': () => ops.docker(),
     'POST /docker': async req => ops.dockerAction(await readBody(req)),
@@ -372,7 +372,9 @@ export function serve({
       if (req.method === 'GET' && url.pathname === '/status.json') {
         if (!viewer(url.searchParams.get('k'))) return send(res, 401, { error: 'unauthorized' });
         const [v, d] = await Promise.all([vitals(), details()]);
-        return send(res, 200, { vitals: v, details: d, history: ops.history(), now: now() }); // `now`: the page charts on this clock
+        // `since`: the page already holds history up to that point, so each 3s poll carries only new points, not 72 hours.
+        const since = Number(url.searchParams.get('since'));
+        return send(res, 200, { vitals: v, details: d, history: ops.history(Number.isFinite(since) && url.searchParams.has('since') ? since : -Infinity), now: now() }); // `now`: the page charts on this clock
       }
       const open = unauthed[`${req.method} ${url.pathname}`];
       if (open) return send(res, 200, await open(req));
@@ -542,7 +544,7 @@ async function listenHost() {
   return ip;
 }
 
-// A link to this machine's read-only status page (vitals and the last hour). Keys are stored hashed, so each link
+// A link to this machine's read-only status page (vitals and the last 72 hours). Keys are stored hashed, so each link
 // is shown once; turning sharing off removes shares.json, which turns every link off. Used by `helm-bridge share`
 // and by the iPad's Share button (POST /share).
 async function mintShare({ file, exec, linux, port }) {

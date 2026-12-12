@@ -1,13 +1,14 @@
 // Machine operations for the iPad's machine screen: shell commands with their output, Docker, power,
-// T3 Code threads, GPU, sending text, and an hour of CPU/memory history. Same `exec(cmd, args, timeout)`
+// T3 Code threads, GPU, sending text, and 72 hours of CPU/memory history. Same `exec(cmd, args, timeout)`
 // as everything else, so tests can fake it.
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { arch, cpus, homedir, release } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import { BadRequest } from './deck.js';
 
 const MAX_OUTPUT = 20_000;
+export const HISTORY_MS = 72 * 3600e3;
 const clip = s => (s.length > MAX_OUTPUT ? `…${s.slice(-MAX_OUTPUT)}` : s);
 
 /** Runs `fn` and gives back what it printed, failing or not: { ok, code, output }. */
@@ -140,7 +141,7 @@ function procTicks() {
   return ticks;
 }
 
-export function makeOps({ exec, runner, platform = process.platform, home = homedir(), now = Date.now, sampleLoad }) {
+export function makeOps({ exec, runner, platform = process.platform, home = homedir(), now = Date.now, sampleLoad, historyFile }) {
   const mac = platform === 'darwin';
   const shell = mac ? '/bin/zsh' : process.env.SHELL || '/bin/sh';
   // Launchd and systemd start us with a short PATH; Docker lives in Homebrew or /usr/local on a Mac.
@@ -158,13 +159,24 @@ export function makeOps({ exec, runner, platform = process.platform, home = home
     return exec('/bin/sh', ['-c', cmd], 15_000).catch(e => (denied(e) ? exec('sg', ['docker', '-c', cmd], 15_000) : Promise.reject(e)));
   };
 
-  // An hour of CPU and memory, one point every 30s, sampled whether or not anyone is looking.
-  const history = [];
+  // 72 hours of CPU and memory, one point every 30s, sampled whether or not anyone is looking. Saved to
+  // `historyFile` every 5 minutes, so a restart or an update leaves a gap rather than an empty chart.
+  let history = [];
+  const trim = () => { const cut = now() - HISTORY_MS; const i = history.findIndex(p => p.t >= cut); history = i < 0 ? [] : history.slice(i); };
+  if (historyFile) {
+    try { history = JSON.parse(readFileSync(historyFile, 'utf8')).filter(p => Number.isFinite(p?.t) && p.t <= now()).sort((a, b) => a.t - b.t); trim(); } catch { history = []; }
+  }
+  const save = () => {
+    if (!historyFile) return;
+    try { writeFileSync(`${historyFile}.tmp`, JSON.stringify(history)); renameSync(`${historyFile}.tmp`, historyFile); } catch {}
+  };
   if (sampleLoad) {
+    let taken = 0;
     const take = async () => {
       const v = await sampleLoad().catch(() => null);
       if (v) history.push({ t: now(), cpu: v.cpu ?? null, memory: v.memory ?? null });
-      if (history.length > 120) history.shift();
+      trim();
+      if (++taken % 10 === 0) save();
     };
     take();
     setInterval(take, 30_000).unref();
@@ -175,7 +187,8 @@ export function makeOps({ exec, runner, platform = process.platform, home = home
   let lastTicks = null; // Linux: { at, ticks } from the previous process list
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   return {
-    history: () => history,
+    /** Points newer than `after` (ms), oldest first. */
+    history: (after = -Infinity) => (after > -Infinity ? history.filter(p => p.t > after) : history),
 
     /** NVIDIA GPU load, memory and temperature; null without one (or with a broken driver). */
     async gpu() {
